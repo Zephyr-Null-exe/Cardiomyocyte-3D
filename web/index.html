@@ -1,0 +1,2390 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>基于二维显微视频的心肌细胞三维动态可视化</title>
+<style>
+  :root {
+    color-scheme: dark;
+    /* 这台机器的 Noto Sans SC 是可变字体，Chrome 认不出裸族名，只认具名实例 */
+    --font-sans: "Noto Sans SC Regular", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+    --font-sans-mid: "Noto Sans SC Medium", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+    --font-sans-bold: "Noto Sans SC Bold", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+    --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, "Microsoft YaHei", monospace;
+    --bg: #080b10;
+    --panel: #101721;
+    --panel-2: #0c1219;
+    --line: #223040;
+    --line-soft: #18222e;
+    --ink: #e4edf5;
+    --muted: #8fa2b4;
+    --faint: #5d6f80;
+    --accent: #2fd4c4;
+    --accent-soft: rgba(47, 212, 196, .14);
+    --accent-dim: rgba(47, 212, 196, .42);
+    --ctr: #dce8f2;
+    --iso: #f2a35c;
+    --vera: #7aa8f7;
+    /* 画布上用的，CSS 变量进不了 canvas 上下文 */
+    --chart-grid: #1a2431;
+    --chart-tick: #7d8fa1;
+    --chart-axis: #2b3a4a;
+    --chart-marker: rgba(226, 238, 247, .38);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background:
+      radial-gradient(1100px 620px at 50% -180px, rgba(47,212,196,.10), transparent 70%),
+      radial-gradient(760px 520px at 92% 8%, rgba(122,168,247,.07), transparent 72%),
+      var(--bg);
+    background-attachment: fixed;
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  /* 数字等距，表格里的数值才会上下对齐 */
+  .hs b, .fact b, .chart-note .kv b, .badge, .gl-tag, .tabs button, .seg button {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+  }
+  /* 只有纯数字的地方用等宽；带中文的混排交给思源黑，否则中文会掉到后备字体 */
+  .hs b {
+    font-family: var(--font-mono);
+  }
+  .wrap { max-width: 1560px; margin: 0 auto; padding: 30px 32px 44px; }
+
+  /* ---------- 页头 ---------- */
+  header { padding: 0 0 16px; text-align: center; }
+  h1 {
+    font-size: 19px; font-family: var(--font-sans-bold); font-weight: 400; margin: 0;
+    letter-spacing: .04em;
+    color: #eef6fb;
+    text-shadow: 0 0 22px rgba(47,212,196,.28);
+  }
+  h1::after {
+    content: ""; display: block;
+    width: 74px; height: 1px; margin: 11px auto 0;
+    background: linear-gradient(90deg, transparent, var(--accent-dim), transparent);
+  }
+
+  /* ---------- 选项卡 ---------- */
+  .tabbar {
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 18px;
+  }
+  .tabs { display: flex; gap: 2px; justify-content: center; }
+  .tabs button {
+    appearance: none; border: 0; background: transparent;
+    font: inherit; font-size: 13px; color: var(--muted);
+    padding: 9px 16px 10px; cursor: pointer;
+    border-bottom: 2px solid transparent; margin-bottom: -1px;
+    white-space: nowrap; transition: color .12s, border-color .12s, text-shadow .12s;
+  }
+  .tabs button:hover { color: var(--ink); }
+  .tabs button.on {
+    color: var(--accent); font-family: var(--font-sans-bold); font-weight: 400; border-bottom-color: var(--accent);
+    text-shadow: 0 0 16px rgba(47,212,196,.45);
+  }
+
+  .headline-stats {
+    display: flex; justify-content: center; align-items: stretch;
+    gap: 0; margin: 0 0 18px;
+  }
+  .headline-stats[hidden] { display: none; }
+  .hs { text-align: center; padding: 0 34px; border-left: 1px solid var(--line); }
+  .hs:first-child { border-left: 0; }
+  .hs b {
+    display: block; font-size: 21px; font-family: var(--font-sans-bold); font-weight: 400;
+    font-variant-numeric: tabular-nums; line-height: 1.2;
+    color: var(--accent); letter-spacing: -.01em;
+    text-shadow: 0 0 18px rgba(47,212,196,.42);
+  }
+  .hs span {
+    display: block; font-size: 11.5px; color: var(--faint);
+    margin-top: 3px; letter-spacing: .02em;
+  }
+
+  /* ---------- 主区 ---------- */
+  .part[hidden], footer[hidden] { display: none; }
+  main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 18px;
+    margin-bottom: 18px;
+  }
+  main.stack { grid-template-columns: minmax(0, 1fr); }
+  .panel {
+    background: linear-gradient(180deg, var(--panel) 0%, var(--panel-2) 100%);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    display: flex; flex-direction: column;
+    min-width: 0;
+    box-shadow: 0 1px 0 rgba(255,255,255,.03) inset, 0 14px 34px -22px rgba(0,0,0,.9);
+  }
+  .panel-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 11px 15px; border-bottom: 1px solid var(--line-soft);
+    gap: 12px; flex-wrap: wrap;
+  }
+  .panel-title { font-size: 12.5px; font-family: var(--font-sans-mid); font-weight: 400; letter-spacing: .02em; color: #dce8f2; }
+  .panel-title em {
+    font-style: normal; font-weight: 400; color: var(--faint);
+    margin-left: 7px; font-size: 11.5px;
+  }
+  .seg { display: flex; gap: 0; border: 1px solid var(--line); border-radius: 3px; overflow: hidden; }
+  .seg button {
+    appearance: none; border: 0; background: transparent;
+    padding: 4px 11px; font: inherit; font-size: 11.5px;
+    color: var(--muted); cursor: pointer; white-space: nowrap;
+    border-right: 1px solid var(--line);
+    transition: background .12s, color .12s;
+  }
+  .seg button:last-child { border-right: 0; }
+  .seg button:hover { background: rgba(47,212,196,.10); color: var(--ink); }
+  .seg button.on {
+    background: var(--accent); color: #04211f; font-family: var(--font-sans-bold); font-weight: 400;
+    box-shadow: 0 0 14px -2px rgba(47,212,196,.55);
+  }
+
+  /* ---------- 视频 ---------- */
+  .stage { position: relative; background: #05080b; overflow: hidden; }
+  .stage video { display: block; width: 100%; height: auto; }
+  .stage.fixed { aspect-ratio: 640 / 200; }
+  .stage.fixed video {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: contain;
+  }
+  .stage canvas.contour {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    pointer-events: none;
+  }
+  .badge {
+    position: absolute; left: 10px; top: 10px;
+    background: rgba(5,12,18,.74); color: #cfe9e5;
+    border: 1px solid rgba(47,212,196,.20);
+    font-size: 10.5px; letter-spacing: .04em;
+    padding: 3px 8px; border-radius: 2px;
+    font-variant-numeric: tabular-nums;
+    backdrop-filter: blur(4px);
+  }
+  .badge.right { left: auto; right: 10px; }
+  .badge.plain {
+    background: transparent; padding: 0; border: 0;
+    color: #b9ccdb; backdrop-filter: none;
+  }
+
+  /* ---------- 3D ---------- */
+  .gl-wrap {
+    position: relative; flex: 1 1 auto; min-height: 260px;
+    background:
+      radial-gradient(circle at 50% 42%, var(--gl-glow, rgba(47,212,196,.07)), transparent 62%),
+      #070c12;
+  }
+  .gl-wrap canvas { display: block; width: 100%; height: 100%; }
+  .gl-hint {
+    position: absolute; right: 10px; bottom: 9px;
+    font-size: 10.5px; color: var(--faint);
+    pointer-events: none; user-select: none;
+  }
+  .gl-chk {
+    position: absolute; right: 10px; top: 10px;
+    background: rgba(12,20,29,.86); padding: 3px 8px;
+    border: 1px solid var(--line-soft); border-radius: 2px;
+  }
+  .gl-tag {
+    position: absolute; left: 10px; top: 10px;
+    font-size: 10.5px; color: var(--muted);
+    background: rgba(12,20,29,.86); padding: 3px 8px;
+    border: 1px solid var(--line-soft); border-radius: 2px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 三维模型调色盘：R/G/B 三通道，改动后其余四处配色由主色推导 */
+  .gl-pal {
+    display: flex; align-items: center; gap: 11px; flex-wrap: wrap;
+    padding: 8px 15px 9px; border-top: 1px solid var(--line-soft);
+  }
+  .gl-pal .ch { display: flex; align-items: center; gap: 5px; }
+  .gl-pal .ch > span {
+    font-family: var(--font-mono); font-size: 10px;
+    color: var(--faint); width: 7px;
+  }
+  .gl-pal input[type=range] {
+    appearance: none; -webkit-appearance: none;
+    width: 64px; height: 14px; background: transparent; cursor: pointer;
+    color: inherit;              /* 表单控件默认不继承，不写这条滑块就成灰的 */
+  }
+  .gl-pal input[type=range]::-webkit-slider-runnable-track {
+    height: 3px; border-radius: 2px;
+    background: linear-gradient(90deg, rgba(255,255,255,.06), currentColor);
+    opacity: .75;
+  }
+  .gl-pal input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 9px; height: 9px; border-radius: 50%;
+    background: currentColor; margin-top: -3px;
+    box-shadow: 0 0 0 1px rgba(0,0,0,.55);
+  }
+  .gl-pal input[type=range]:focus-visible { outline: 1px solid var(--accent-dim); outline-offset: 2px; }
+  .gl-pal .ch.r { color: #d2685e; }
+  .gl-pal .ch.g { color: #6fb37a; }
+  .gl-pal .ch.b { color: #5f8fd0; }
+  .gl-pal .pal-out { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+  .gl-pal .pal-out i {
+    display: block; width: 11px; height: 11px; border-radius: 50%;
+    background: #5f8c8e; box-shadow: 0 0 0 1px var(--line);
+  }
+  .gl-pal .pal-out span {
+    font-family: var(--font-mono); font-size: 10.5px; color: var(--muted);
+    font-variant-numeric: tabular-nums; letter-spacing: .02em;
+  }
+  .gl-pal .pal-rst {
+    appearance: none; background: transparent; border: 1px solid var(--line);
+    color: var(--faint); font: inherit; font-size: 10.5px;
+    padding: 2px 7px; border-radius: 2px; cursor: pointer;
+    transition: color .12s, border-color .12s;
+  }
+  .gl-pal .pal-rst:hover { color: var(--ink); border-color: var(--accent-dim); }
+  .gl-wrap canvas { touch-action: none; cursor: grab; }
+  .gl-wrap canvas:active { cursor: grabbing; }
+  .gl-layers {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px;
+    padding: 10px 15px; background: #101b26; border-top: 1px solid var(--line);
+    font-size: 12px; color: #cfe0ee;
+  }
+  .gl-layers label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+  .gl-layers input { margin: 0; accent-color: var(--accent); cursor: pointer; }
+  .gl-layers input[type=range] { width: clamp(78px, 8vw, 128px); }
+  .gl-layers output { min-width: 4ch; text-align: right; color: var(--accent); font: 12px var(--font-mono); }
+  .gl-layers small { flex-basis: 100%; font-size: 11px; color: var(--muted); }
+  .gl-layers .nuc { color: #d1b4ff; }
+  .gl-layers .mito { color: #ffbd76; }
+  .gl-pal .ch > span, .gl-pal .pal-rst, .gl-hint { color: var(--muted); }
+  .gl-pal .pal-rst, .seg, .panel { border-radius: 7px; }
+  @media (max-width: 560px) {
+    .tabs button { font-size: 12px; padding-inline: 6px; }
+    .hs { padding-inline: 10px; }
+    .gl-layers { gap: 7px 12px; }
+    .gl-pal { gap: 8px; }
+    .gl-tag { max-width: calc(100% - 105px); }
+  }
+
+  /* ---------- 底部 ---------- */
+  .bottom {
+    display: grid;
+    grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+    gap: 18px;
+  }
+  .row2 {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 18px;
+  }
+  .chart-head {
+    display: flex; align-items: baseline; justify-content: space-between;
+    padding: 11px 15px 6px; gap: 14px; flex-wrap: wrap;
+  }
+  .legend {
+    display: flex; gap: 14px; flex-wrap: wrap;
+    padding: 0 15px 6px; font-size: 11.5px; color: var(--muted);
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i {
+    width: 16px; height: 0; border-top: 2px solid currentColor;
+    display: inline-block;
+  }
+  .legend .off { opacity: .45; }
+  .chart { display: block; width: 100%; }
+  .chart-note {
+    padding: 0 15px 12px; font-size: 11.5px; color: var(--muted);
+    line-height: 1.65;
+  }
+  .chart-note .note-line {
+    display: flex; flex-wrap: wrap; gap: 2px 22px; padding: 1px 0;
+  }
+  .chart-note .kv { white-space: nowrap; }
+  .chart-note .kv i { font-style: normal; }
+  .chart-note .kv b {
+    font-family: var(--font-sans-bold); font-weight: 400; color: var(--ink); margin-left: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+  @media (max-width: 560px) {
+    .chart-note .note-line { gap: 2px 12px; }
+    .chart-note .kv b { margin-left: 4px; }
+  }
+
+  .facts { padding: 12px 15px 14px; }
+  .facts.grid2 {
+    display: grid; gap: 0 34px;
+    grid-template-columns: repeat(auto-fill, minmax(232px, 1fr));
+  }
+  .fact {
+    display: flex; justify-content: space-between; gap: 14px;
+    padding: 5.5px 0; border-bottom: 1px dotted var(--line-soft);
+    font-size: 12px;
+  }
+  .fact:last-child { border-bottom: 0; }
+  .fact span { color: var(--muted); }
+  .fact b {
+    font-family: var(--font-sans-mid); font-weight: 400; font-variant-numeric: tabular-nums;
+    text-align: right; color: #cfe0ee;
+  }
+  .fact b.hi { color: var(--accent); font-family: var(--font-sans-bold); font-weight: 400; text-shadow: 0 0 14px rgba(47,212,196,.35); }
+
+  .chk {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11.5px; color: var(--muted); cursor: pointer;
+    user-select: none;
+  }
+  .chk input { margin: 0; accent-color: var(--accent); }
+
+  /* ---------- 结尾说明 ---------- */
+  footer {
+    margin-top: 20px; padding-top: 14px;
+    border-top: 1px solid var(--line);
+    font-size: 11.5px; color: var(--muted); line-height: 1.8;
+  }
+  footer p { margin: 0 0 8px; }
+  footer p:last-child { margin-bottom: 0; }
+  footer b { color: #cfe0ee; font-family: var(--font-sans-mid); font-weight: 400; margin-right: 7px; }
+
+  @media (max-width: 1080px) {
+    main, .bottom, .row2 { grid-template-columns: minmax(0, 1fr); }
+    .wrap { padding: 18px 16px 30px; }
+  }
+  /* 深色下选区、滚动条也跟着走，否则一选中就是刺眼的亮蓝 */
+  ::selection { background: rgba(47,212,196,.28); color: #eaf7f5; }
+  * { scrollbar-color: #263544 #0a1017; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track { background: #0a1017; }
+  ::-webkit-scrollbar-thumb {
+    background: #263544; border-radius: 5px; border: 2px solid #0a1017;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: #33465a; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <h1>基于二维显微视频的心肌细胞三维动态可视化</h1>
+  </header>
+
+  <div class="tabbar">
+    <div class="tabs" id="tabs">
+      <button data-p="ipsc" class="on">第一部分 · iPSC 细胞簇</button>
+      <button data-p="adult">第二部分 · 成年心肌细胞</button>
+    </div>
+  </div>
+
+  <div class="headline-stats" id="statsIp">
+    <div class="hs"><b id="ipBpm">—</b><span>搏动频率 BPM</span></div>
+    <div class="hs"><b id="ipPeriod">—</b><span>周期 s</span></div>
+    <div class="hs"><b id="ipContr">—</b><span>体积收缩幅度</span></div>
+  </div>
+  <div class="headline-stats" id="statsAd" hidden>
+    <div class="hs"><b id="adBpm">—</b><span>搏动频率 BPM</span></div>
+    <div class="hs"><b id="adFs">—</b><span>长轴缩短分数</span></div>
+    <div class="hs"><b id="adContr">—</b><span>三维体积收缩</span></div>
+  </div>
+
+  <!-- ============ 第一部分 ============ -->
+  <section class="part" id="part-ipsc">
+    <main>
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">原始显微视频<em>明场 · 细胞簇</em></div>
+          <div class="seg" id="ipVideoSeg">
+            <button data-v="cycle" class="on">单周期</button>
+            <button data-v="full">完整片段</button>
+          </div>
+        </div>
+        <div class="stage">
+          <video id="ipVid" muted playsinline loop preload="auto"></video>
+          <canvas id="ipContour" class="contour"></canvas>
+          <div class="badge" id="ipBadge">—</div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">三维示意模型<em id="ipShapeNote">—</em></div>
+          <div class="seg" id="ipShapeSeg">
+            <button data-s="stretch">拉伸</button>
+            <button data-s="dome" class="on">圆顶</button>
+            <button data-s="ellipsoid">椭球</button>
+          </div>
+        </div>
+        <div class="gl-wrap" id="ipGlWrap">
+          <canvas id="ipGl"></canvas>
+          <div class="gl-tag" id="ipGlTag">—</div>
+          <label class="chk gl-chk"><input type="checkbox" id="ipWire">网格线</label>
+          <div class="gl-hint">拖动旋转 · 滚轮缩放</div>
+        </div>
+        <div class="gl-pal" id="ipPal">
+          <div class="ch r"><span>R</span><input type="range" id="ipPalR" min="0" max="255" step="1" value="95" aria-label="红通道"></div>
+          <div class="ch g"><span>G</span><input type="range" id="ipPalG" min="0" max="255" step="1" value="140" aria-label="绿通道"></div>
+          <div class="ch b"><span>B</span><input type="range" id="ipPalB" min="0" max="255" step="1" value="142" aria-label="蓝通道"></div>
+          <div class="pal-out"><i id="ipPalDot"></i><span id="ipPalHex">#5f8c8e</span></div>
+          <button class="pal-rst" id="ipPalRst" type="button">重置</button>
+        </div>
+      </section>
+    </main>
+
+    <div class="bottom">
+      <section class="panel">
+        <div class="chart-head">
+          <div class="panel-title">模型体积随相位变化<em>一个完整跳动周期</em></div>
+          <div class="seg" id="ipChartSeg">
+            <button data-m="norm" class="on">归一化</button>
+            <button data-m="abs">绝对体积</button>
+          </div>
+        </div>
+        <canvas id="ipChart" class="chart"></canvas>
+        <div class="legend" id="ipChartLegend"></div>
+        <div class="chart-note" id="ipChartNote"></div>
+      </section>
+
+      <section class="panel">
+        <div class="chart-head"><div class="panel-title">实测数据</div></div>
+        <div class="facts" id="ipFacts"></div>
+      </section>
+    </div>
+  </section>
+
+  <!-- ============ 第二部分 ============ -->
+  <section class="part" id="part-adult" hidden>
+    <main class="stack">
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">显微视频<em id="adVidNote">—</em></div>
+          <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+            <div class="seg" id="adTagSeg">
+              <button data-t="CTR" class="on">未处理对照</button>
+              <button data-t="ISO">异丙肾上腺素</button>
+              <button data-t="VERA">维拉帕米</button>
+            </div>
+            <div class="seg" id="adVideoSeg">
+              <button data-v="cycle" class="on">单周期</button>
+              <button data-v="full">完整片段</button>
+            </div>
+          </div>
+        </div>
+        <div class="stage fixed">
+          <video id="adVid" muted playsinline loop preload="auto"></video>
+          <canvas id="adContour" class="contour"></canvas>
+          <div class="badge plain" id="adBadge">—</div>
+          <div class="badge plain right" id="adPhaseBadge">—</div>
+        </div>
+      </section>
+    </main>
+
+    <div class="row2" style="margin-top:18px">
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title" id="adShapeTitle">三维模型</div>
+          <label class="chk"><input type="checkbox" id="adWire">网格线</label>
+        </div>
+        <div class="gl-wrap" id="adGlWrap">
+          <canvas id="adGl"></canvas>
+          <div class="gl-tag" id="adGlTag">—</div>
+          <div class="gl-hint">拖动旋转 · 滚轮缩放</div>
+        </div>
+        <div class="gl-pal" id="adPal">
+          <div class="ch r"><span>R</span><input type="range" id="adPalR" min="0" max="255" step="1" value="109" aria-label="红通道"></div>
+          <div class="ch g"><span>G</span><input type="range" id="adPalG" min="0" max="255" step="1" value="139" aria-label="绿通道"></div>
+          <div class="ch b"><span>B</span><input type="range" id="adPalB" min="0" max="255" step="1" value="152" aria-label="蓝通道"></div>
+          <div class="pal-out"><i id="adPalDot"></i><span id="adPalHex">#6d8b98</span></div>
+          <button class="pal-rst" id="adPalRst" type="button">重置</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="chart-head">
+          <div class="panel-title">体积随相位<em>三组对照</em></div>
+          <div class="seg" id="adChartSeg">
+            <button data-m="norm" class="on">归一化</button>
+            <button data-m="abs">绝对体积</button>
+          </div>
+        </div>
+        <canvas id="adChart" class="chart"></canvas>
+        <div class="legend" id="adChartLegend"></div>
+        <div class="chart-note" id="adChartNote"></div>
+      </section>
+    </div>
+
+    <section class="panel" style="margin-top:18px">
+      <div class="chart-head"><div class="panel-title" id="adFactsTitle">实测数据</div></div>
+      <div class="facts grid2" id="adFacts"></div>
+    </section>
+  </section>
+
+  <footer id="foot-ipsc">
+    <p><b>研究数据</b><span id="ipSrc">—</span></p>
+    <p><b>轮廓提取与周期分析</b>沿细胞簇质心向外采样 256 个方向，将多次搏动对齐至 40 个相位，对同相位的轮廓半径取中位数并平滑。</p>
+    <p><b>三维形态估计</b>基于同一组二维轮廓，分别构建固定厚度拉伸、圆顶曲面和椭球近似模型，用于比较厚度分布对体积估计的影响。</p>
+    <p><b>参数依据</b>参考 Rupert 等报道的单细胞高度 11.41 µm（Cell Mol Bioeng，2017），结合细胞核直径与单细胞投影面积估算空间尺度为 0.776 µm/px。</p>
+    <p><b>结果说明</b><span id="ipBio">—</span></p>
+  </footer>
+
+  <footer id="foot-adult" hidden>
+    <p><b>研究数据</b>对照（CTR）、异丙肾上腺素（ISO）及维拉帕米（VERA）条件下各一段成年心肌细胞显微视频。每段时长 60 秒，分辨率 640 × 200，采样率 200 帧/秒。</p>
+    <p><b>收缩特征提取</b>采用双阈值分割与主成分分析确定细胞长轴，沿长轴设置 64 个测量位置，按 64 个相位统计半宽剖面与长轴长度。</p>
+    <p><b>三维形态估计</b>沿长轴排列超椭圆截面，结合局部半宽调整截面高度，并以球冠封闭两端，构建杆状动态网格。</p>
+    <p><b>参数依据</b>以文献短轴长度 25 µm 为参考，三组统一采用 0.2179 µm/px 的估算尺度。基准高度设为 5 µm，模型体积随该参数同比例变化。</p>
+    <p><b>结果说明</b>对照录像中部分边界超出视野，采用对侧轮廓镜像补全，可能高估短轴长度和体积。组间比较仅描述当前样本的收缩差异。网页体积曲线取 24 个网格相位，课程报告采用 64 个相位；异丙肾上腺素组相应降幅为 7.28% 和 7.53%。</p>
+  </footer>
+</div>
+
+<script src="vendor/three.min.js"></script>
+<script src="assets/data.js"></script>
+<script src="assets/data_adult.js"></script>
+<script src="cell-textures.js"></script>
+<script>
+"use strict";
+
+window.__parts = {};
+
+// 显示层独立于轮廓、体积和相位数据。参考帧的 UV 固定在顶点上，避免收缩时纹理滑动。
+function modelLayers(prefix, scene, material) {
+  const adult = prefix === 'ad';
+  const bar = document.createElement('div');
+  bar.className = 'gl-layers';
+  bar.innerHTML = `
+    <label><input type="checkbox" id="${prefix}Texture" checked>显微帧纹理</label>
+    <label><input type="checkbox" id="${prefix}Inside" checked>核与周围结构（示意）</label>
+    <label>外层透明度<input type="range" id="${prefix}Transparency" min="0" max="100" value="24"><output></output></label>
+    <small><span></span> · <b class="nuc">紫色：细胞核</b>　<b class="mito">橙色：线粒体</b>　位置和数量非实测</small>`;
+  document.getElementById(prefix + 'Pal').before(bar);
+  const [tex, inside, slider] = bar.querySelectorAll('input');
+  const note = bar.querySelector('small span');
+  const output = bar.querySelector('output');
+  const group = new THREE.Group();
+  scene.add(group);
+  // 固定种子；切换模型或回到同一相位时不重新随机撒点。
+  let seed = adult ? 371 : 951;
+  const rand = () => (seed = Math.imul(1664525, seed) + 1013904223 >>> 0) / 4294967296;
+  function tissue(core, count) {
+    const g = new THREE.SphereGeometry(1, 24, 16), p = g.attributes.position;
+    const colors = [];
+    for (let i=0; i<p.count; i++) {
+      const x=p.getX(i), y=p.getY(i), z=p.getZ(i);
+      const r=1+.06*Math.sin(4*x+2*z)*Math.cos(3*y)+.035*Math.sin(7*z-3*y);
+      p.setXYZ(i,x*r,y*r,z*r+(core ? .09 : .38)*(x*x-.3));
+      const v=.84+.1*Math.sin(13*x+5*y)*Math.cos(9*z-4*y)+.06*Math.sin(21*z+11*x);
+      colors.push(v,v,v);
+    }
+    g.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
+    g.computeVertexNormals();
+    const mat=new THREE.MeshStandardMaterial({color:core?0xb5a0ca:0xd59968,roughness:.83,vertexColors:true});
+    const batch=new THREE.InstancedMesh(g,mat,count);
+    batch.frustumCulled=false;
+    batch.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    group.add(batch);
+    return batch;
+  }
+  const sites = adult ? [[-.036,.003]] : [[.012,.03],[-.187,-.082],[.152,.125],[.096,-.194],[-.113,.212]];
+  const nuclei=tissue(true,sites.length), grains=tissue(false,adult?80:105);
+  const anchors=[];
+  function add(batch,id,x,z,angle,length,width) {
+    const unit=new THREE.Object3D();
+    batch.setColorAt(id,new THREE.Color().setScalar(.77+.3*rand()));
+    anchors.push({batch,id,unit,x,z,angle,length,width,depth:(rand()-.5)*.32});
+  }
+  sites.forEach(([x,z],i)=>add(nuclei,i,x,z,adult ? .04 : rand()*Math.PI,.036+.013*rand(),adult ? .018 : .029));
+  // 成年细胞沿长轴分布；细胞簇内按局部方向散布，留出核区。
+  for(let i=0;i<grains.count;i++) {
+    let x,z,angle;
+    do {
+      if(adult) {
+        x=(rand()-.5)*.71; z=(i%6-2.5)*.016+(rand()-.5)*.012+.006*Math.sin(x*17);
+        angle=(rand()-.5)*.38;
+      } else {
+        const a=rand()*Math.PI*2, r=.316*Math.sqrt(rand());
+        x=r*Math.cos(a); z=r*Math.sin(a); angle=2*Math.sin(8*x+3*z)+rand()*.65;
+      }
+    } while(sites.some(([u,v])=>((x-u)/.062)**2+((z-v)/(adult ? .026 : .048))**2<1));
+    add(grains,i,x,z,angle,(adult ? .007 : .009)*(1+rand()),(adult ? .003 : .004)*(1+.65*rand()));
+  }
+  function opacity() {
+    const amount = Number(slider.value);
+    output.textContent = amount + '%';
+    material.opacity = 1 - amount/100;
+    material.visible = amount < 100;
+    const transparent = amount > 0;
+    if (material.transparent !== transparent) {
+      material.transparent = transparent;
+      material.depthWrite = !transparent;
+      material.needsUpdate = true;
+    }
+  }
+  opacity();
+  slider.addEventListener('input', opacity);
+  inside.addEventListener('change', () => {
+    group.visible = inside.checked;
+    if (inside.checked && Number(slider.value) < 20) { slider.value = 38; opacity(); }
+  });
+  let current = null;
+  const maps = new Map();
+  function showMap() {
+    const map = tex.checked && current ? current : null;
+    if (material.map !== map) {
+      material.map = map;
+      material.bumpMap = map;
+      material.bumpScale = adult ? .004 : .003;
+      material.needsUpdate = true;
+    }
+    note.textContent = tex.disabled ? '纹理不可用' : !tex.checked ? '纯色外层' : map ? '显微单帧投影' : '纹理加载中';
+  }
+  tex.addEventListener('change', showMap);
+  let selected;
+  function bind(geo, rec, tag) {
+    const pts = rec.frames[0];
+    const box = new THREE.Box3().setFromArray(pts);
+    const size = box.getSize(new THREE.Vector3());
+    let uv = geo.getAttribute('uv');
+    if (!uv) {
+      uv = new THREE.BufferAttribute(new Float32Array(rec.V*2),2);
+      geo.setAttribute('uv',uv);
+    }
+    for (let i=0; i<rec.V; i++) {
+      uv.setXY(i,(pts[3*i]-box.min.x)/size.x,1-(pts[3*i+2]-box.min.z)/size.z);
+    }
+    uv.needsUpdate = true;
+    const theta=adult ? window.DSH_ADULT.contour[tag].angle*Math.PI/180 : 0;
+    const c=Math.cos(theta), s=Math.sin(theta);
+    // iPSC 网格是顶面极点扇形 + 16 个顶环，底面按相同索引复制极点和内环；
+    // 顶点 0 恰好出现在 nTheta 个三角形中，可从实际拓扑取得顶面顶点数。
+    const nTop=adult ? 0 : (rec.V+rec.tri.reduce((n,v)=>n+(v===0),0))/2;
+    const n=2*nTop-rec.V, edge=1+10*n;
+    if (!adult && (n!==144 || nTop!==1+16*n || rec.V*3!==pts.length)) throw new Error('三维表面拓扑不符合内部结构锚定要求');
+    // 第11环内部的保守净空。逐段减去整帧最大相对位移，覆盖线性插帧和循环接缝。
+    const cache=new Map();
+    function clearance(i) {
+      if(cache.has(i)) return cache.get(i);
+      let gap=Infinity;
+      for(let f=0;f<rec.F;f++) {
+        const p=rec.frames[f], q=rec.frames[(f+1)%rec.F];
+        for(let j=0;j<n;j++) {
+          const u=3*(edge+j),v=3*(edge+(j+1)%n);
+          const x=p[u]-p[i],z=p[u+2]-p[i+2],dx=p[v]-p[u],dz=p[v+2]-p[u+2];
+          const t=Math.max(0,Math.min(1,-(x*dx+z*dz)/(dx*dx+dz*dz)));
+          const ax=q[u]-q[i]-x,az=q[u+2]-q[i+2]-z,bx=q[v]-q[i]-x-dx,bz=q[v+2]-q[i+2]-z-dz;
+          const motion=Math.sqrt(Math.max(ax*ax+az*az,bx*bx+bz*bz));
+          gap=Math.min(gap,Math.sqrt((x+t*dx)**2+(z+t*dz)**2)-motion);
+        }
+      }
+      cache.set(i,gap);return gap;
+    }
+    const used=[];
+    let lo=-Infinity,hi=Infinity;
+    if(!adult) for(const frame of rec.frames) for(let i=0;i<3*(edge+n);i+=3){
+      lo=Math.max(lo,frame[i+3*nTop+1]);hi=Math.min(hi,frame[i+1]);
+    }
+    for(const a of anchors){
+      const x=adult?(a.x*c-a.z*s)*size.x:pts[0]+a.x*size.x;
+      const z=adult?(a.x*s+a.z*c)*size.x:pts[2]+a.z*size.x;
+      let best=Infinity,scale=1;
+      if(!adult){
+        // Only use vertices strictly inside ring 11. Bound the entire deformed mesh.
+        const r=1.4*size.x*a.length;
+        for(let i=0;i<3*edge;i+=3){
+          const d=(pts[i]-x)**2+(pts[i+2]-z)**2;
+          if(d>=best) continue;
+          const k=Math.min(1,clearance(i)/r);
+          if(k<.3) continue;
+          const score=d+((1-k)*r*3)**2;
+          if(score>=best || used.some(b=>(pts[i]-pts[b.i])**2+(pts[i+2]-pts[b.i+2])**2<(b.r+r*k)**2)) continue;
+          best=score;a.index=i;scale=k;
+        }
+        if(!Number.isFinite(best)) throw Error('No interior anchor');
+        used.push({i:a.index,r:r*scale});a.dx=a.dz=0;
+        a.y=(lo+hi)/2+a.depth*(hi-lo);
+        a.sy=Math.min((hi-lo)*.2,size.x*a.width*.65*scale);
+      }else{
+        for(let i=0;i<pts.length;i+=3){
+          if(pts[i+1]<box.max.y-.28*size.y)continue;
+          const d=(pts[i]-x)**2+(pts[i+2]-z)**2;
+          if(d<best){best=d;a.index=i;}
+        }
+        const k=Math.min(1,.012*size.x/Math.sqrt(best));
+        a.dx=(x-pts[a.index])*k;a.dz=(z-pts[a.index+2])*k;
+        a.y=size.y*a.depth;a.sy=Math.min(size.y*.19,size.x*a.width*.65);
+      }
+      a.unit.scale.set(size.x*a.length*scale,a.sy,size.x*a.width*scale);
+      a.unit.rotation.y=a.angle-theta;
+    }
+    const source = window.cellTextures?.[adult ? 'adult' : 'ipsc'];
+    const url = typeof source === 'string' ? source : source?.[tag];
+    selected = tag;
+    current = maps.get(tag);
+    tex.disabled = !url;
+    showMap();
+    if (!url || maps.has(tag)) return;
+    maps.set(tag,null);
+    new THREE.TextureLoader().load(url, map => {
+      map.anisotropy = 4;
+      maps.set(tag,map);
+      if (selected === tag) { current = map; showMap(); }
+    }, undefined, () => {
+      maps.delete(tag);
+      if (selected === tag) { tex.disabled = true; showMap(); }
+    });
+  }
+  function update(pts) {
+    for (const {unit,index:i,dx,dz,y,batch,id} of anchors) {
+      unit.position.set(pts[i]+dx,y,pts[i+2]+dz);
+      unit.updateMatrix();
+      batch.setMatrixAt(id,unit.matrix);
+    }
+    nuclei.instanceMatrix.needsUpdate=grains.instanceMatrix.needsUpdate=true;
+  }
+  return {bind,update};
+}
+
+/* ==================================================================
+   三维模型调色盘：一个主色推出五处配色
+   模型颜色不是单独一个变量，material.color 只是其中一处。
+   只改基础色会出现"荧光绿配旧青光"的塑料感，所以五处一起换：
+     material.color    主色本体
+     material.emissive 主色压暗、色相略偏冷（自发光，暗部靠它透气）
+     fill 补光灯        主色提亮（暗面接光）
+     底面轮廓线         主色饱和版
+     --gl-glow 辉光     主色 7% 透明度
+   ================================================================== */
+
+const PAL = (function () {
+  const clamp01 = (v) => v < 0 ? 0 : v > 1 ? 1 : v;
+
+  /** sRGB 0–1 三通道 -> {h,s,l}，h 为 0–360 */
+  function toHsl(c) {
+    const r = c[0], g = c[1], b = c[2];
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    const l = (mx + mn) / 2;
+    let h = 0, s = 0;
+    if (mx !== mn) {
+      const d = mx - mn;
+      s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
+      if (mx === r) h = ((g - b) / d + (g < b ? 6 : 0)) * 60;
+      else if (mx === g) h = ((b - r) / d + 2) * 60;
+      else h = ((r - g) / d + 4) * 60;
+    }
+    return { h, s, l };
+  }
+
+  function fromHsl(h, s, l) {
+    h = ((h % 360) + 360) % 360;
+    s = clamp01(s); l = clamp01(l);
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const hp = h / 60;
+    const x = c * (1 - Math.abs(hp % 2 - 1));
+    let r = 0, g = 0, b = 0;
+    if (hp < 1) { r = c; g = x; }
+    else if (hp < 2) { r = x; g = c; }
+    else if (hp < 3) { g = c; b = x; }
+    else if (hp < 4) { g = x; b = c; }
+    else if (hp < 5) { r = x; b = c; }
+    else { r = c; b = x; }
+    const m = l - c / 2;
+    return [r + m, g + m, b + m];
+  }
+
+  const hex2 = (v) => Math.round(clamp01(v) * 255).toString(16).padStart(2, "0");
+
+  /** "#rrggbb" -> [0–1, 0–1, 0–1]，认不出就退回中性灰 */
+  function hexToRgb(h) {
+    const s = String(h || "").trim();
+    if (!/^#?[0-9a-f]{6}$/i.test(s)) return [0.5, 0.5, 0.5];
+    const t = s[0] === "#" ? s.slice(1) : s;
+    return [
+      parseInt(t.slice(0, 2), 16) / 255,
+      parseInt(t.slice(2, 4), 16) / 255,
+      parseInt(t.slice(4, 6), 16) / 255
+    ];
+  }
+
+  /** 五处配色都从主色推；主色本身不再推导，避免默认态偏移 */
+  function derive(main) {
+    const hsl = toHsl(main);
+    // 纯黑纯白没有色相，压暗/提亮会掉成灰，给它留一点底色
+    const s = Math.max(hsl.s, 0.06);
+
+    // 自发光：亮度压到 8%，色相往蓝偏 12°，别让暗面发脏
+    const emi = fromHsl(hsl.h - 12, Math.min(0.55, s * 0.85), 0.075);
+    // 补光灯：亮度提到 62%，饱和度略降，当冷补光用
+    const fil = fromHsl(hsl.h + 6, Math.min(0.72, s * 1.05), 0.62);
+    // 轮廓线：饱和度拉满、亮度 55%，比模型本体更"锐"
+    const lin = fromHsl(hsl.h, Math.min(0.9, s * 1.35), 0.55);
+    // 辉光：主色 7% 透明度，铺在 .gl-wrap 背景上
+    const glow = `rgba(${Math.round(main[0] * 255)}, ${Math.round(main[1] * 255)}, ${Math.round(main[2] * 255)}, .07)`;
+
+    return {
+      main: "#" + hex2(main[0]) + hex2(main[1]) + hex2(main[2]),
+      emissive: "#" + hex2(emi[0]) + hex2(emi[1]) + hex2(emi[2]),
+      fill: "#" + hex2(fil[0]) + hex2(fil[1]) + hex2(fil[2]),
+      line: "#" + hex2(lin[0]) + hex2(lin[1]) + hex2(lin[2]),
+      glow
+    };
+  }
+
+  /** 装一套调色盘：把滑块、读数、重置接到给定的五个目标上 */
+  function mount(cfg) {
+    const { hex, key, wrapEl, material, fillLight, lineMaterial, inputs, dot, out, rst, factory } = cfg;
+    const base = hexToRgb(hex);      // 出厂色统一按三通道数组处理
+
+    const apply = (main, persist) => {
+      if (typeof main === "string") main = hexToRgb(main);
+      const c = derive(main);
+      // 出厂色直接沿用原常量，不推导——默认态必须和改动前逐像素一致
+      const isFactory = c.main.toLowerCase() === derive(base).main.toLowerCase();
+      const emi = isFactory ? factory.emissive : c.emissive;
+      const fil = isFactory ? factory.fill : c.fill;
+      const lin = isFactory ? factory.line : c.line;
+      const glw = isFactory ? factory.glow : c.glow;
+
+      material.color.set(c.main);
+      material.emissive.set(emi);
+      fillLight.color.set(fil);
+      if (lineMaterial) lineMaterial.color.set(lin);
+      // 辉光挂在 .gl-wrap 自己身上，两部分各管各的，互不影响
+      if (wrapEl) wrapEl.style.setProperty("--gl-glow", glw);
+
+      if (dot) dot.style.background = c.main;
+      if (out) out.textContent = c.main.toUpperCase();
+      for (let i = 0; i < 3; i++) {
+        const inp = inputs[i];
+        if (!inp) continue;
+        const v = Math.round(main[i] * 255);
+        if (inp.value !== String(v)) inp.value = String(v);
+      }
+      if (persist) {
+        try { localStorage.setItem(key, c.main); } catch (e) {}
+      }
+    };
+
+    const read = () => {
+      const v = [0, 1, 2].map((i) => {
+        const n = inputs[i] ? Number(inputs[i].value) : 0;
+        return clamp01((isNaN(n) ? 0 : n) / 255);
+      });
+      return v;
+    };
+
+    let raf = 0;
+    const onChange = () => {
+      // 拖动时每帧只算一次，滑块的 input 事件比 rAF 密
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        apply(read(), true);
+      });
+    };
+
+    for (const inp of inputs) {
+      if (inp) inp.addEventListener("input", onChange);
+    }
+    if (rst) {
+      rst.addEventListener("click", () => {
+        apply(hex, true);
+      });
+    }
+
+    // 恢复上次选择；没存过就沿用出厂常量，默认态与改动前一致
+    let saved = null;
+    try { saved = localStorage.getItem(key); } catch (e) {}
+    if (saved && /^#[0-9a-f]{6}$/i.test(saved)) {
+      const m = [
+        parseInt(saved.slice(1, 3), 16) / 255,
+        parseInt(saved.slice(3, 5), 16) / 255,
+        parseInt(saved.slice(5, 7), 16) / 255
+      ];
+      apply(m, false);
+    } else {
+      apply(hex, false);
+    }
+
+    return { apply, read, reset: () => apply(hex, true) };
+  }
+
+  return { derive, mount, toHsl, fromHsl };
+})();
+
+/* ==================================================================
+   第一部分：iPSC 细胞簇
+   ================================================================== */
+(function () {
+
+const D = window.DSH_DATA;
+const SHAPES = ["stretch", "dome", "ellipsoid"];
+const SHAPE_CN = { stretch: "固定厚度拉伸", dome: "圆顶形曲面", ellipsoid: "椭球近似" };
+const SHAPE_DESC = {
+  stretch: "φ(u)=1, u≤0.8",
+  dome: "φ(u)=√(1−u²), z∈[0, h]",
+  ellipsoid: "φ(u)=√(1−u²), z∈[−h, h]"
+};
+
+/* ---- 数据解码 ---- */
+
+const SCALE = 1 / 170;            // 图像像素 -> three 单位
+
+// 折叠质心均值：三种形状共用同一坐标系原点
+const ctr = D.contour.centers;
+let CX = 0, CY = 0;
+for (const c of ctr) { CX += c[0]; CY += c[1]; }
+CX /= ctr.length; CY /= ctr.length;
+
+const cache = new Map();
+
+function decodeShape(name) {
+  if (cache.has(name)) return cache.get(name);
+
+  const s = D.shapes[name];
+  const bin = atob(s.payload);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+
+  const nTri = s.nTris;
+  const tri = new Uint32Array(bytes.buffer, 0, nTri * 3);
+  const q = new Int16Array(bytes.buffer, nTri * 12, s.nFrames * s.nVerts * 3);
+
+  const F = s.nFrames, V = s.nVerts;
+  const lo = s.bboxMin, sp = s.bboxSpan;
+  const yMid = lo[2] + sp[2] / 2;         // 让三种形状在竖直方向都居中
+  const frames = new Array(F);
+
+  for (let f = 0; f < F; f++) {
+    const arr = new Float32Array(V * 3);
+    const base = f * V * 3;
+    for (let v = 0; v < V; v++) {
+      const i = base + v * 3;
+      const px = (q[i] + 32768) / 65535 * sp[0] + lo[0];
+      const py = (q[i + 1] + 32768) / 65535 * sp[1] + lo[1];
+      const pz = (q[i + 2] + 32768) / 65535 * sp[2] + lo[2];
+      const o = v * 3;
+      arr[o]     = (px - CX) * SCALE;
+      arr[o + 1] = (pz - yMid) * SCALE;
+      arr[o + 2] = (py - CY) * SCALE;
+    }
+    frames[f] = arr;
+  }
+
+  const rec = { s, tri, frames, F, V };
+  // 世界坐标包围盒（顶点已按上面那套变换摆好），装框和居中都用它
+  const b = {
+    x0: (lo[0] - CX) * SCALE, x1: (lo[0] + sp[0] - CX) * SCALE,
+    y0: (lo[2] - yMid) * SCALE, y1: (lo[2] + sp[2] - yMid) * SCALE,
+    z0: (lo[1] - CY) * SCALE, z1: (lo[1] + sp[1] - CY) * SCALE
+  };
+  rec.bounds = b;
+  cache.set(name, rec);
+  return rec;
+}
+
+/* ---- three.js ---- */
+
+const glWrap = document.getElementById("ipGlWrap");
+const canvas = document.getElementById("ipGl");
+
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x070c12);
+
+const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
+
+scene.add(new THREE.HemisphereLight(0xe0f3ff, 0x455158, 1.05));
+
+const key = new THREE.DirectionalLight(0xfff5ec, 1.55);
+key.position.set(3.2, 6.0, 3.6);
+scene.add(key);
+
+const fill = new THREE.DirectionalLight(0x2fd4c4, 0.75);
+fill.position.set(-4.0, 2.2, -3.2);
+scene.add(fill);
+
+const rim = new THREE.DirectionalLight(0x7aa8f7, 0.55);
+rim.position.set(0, -3.5, 2.0);
+scene.add(rim);
+
+let curShape = "dome";
+let rec = null;
+let geo = null;
+let mesh = null;
+let posAttr = null;
+let lineGeo = null, lineMesh = null;
+
+const material = new THREE.MeshStandardMaterial({
+  color: 0x5f8c8e,
+  emissive: 0x0a1b1d,
+  roughness: 0.81,
+  metalness: 0,
+  side: THREE.DoubleSide,
+  flatShading: false
+});
+
+const layers = modelLayers('ip', scene, material);
+function buildForShape(name) {
+  const r = decodeShape(name);
+  if (rec && rec.tri.length === r.tri.length) {
+    // 拓扑恒定，可复用几何体，只换顶点数据
+    const same = rec.tri[0] === r.tri[0] && rec.tri[12345] === r.tri[12345];
+    if (!same) throw new Error("不同形状的拓扑不一致");
+  }
+  rec = r;
+
+  if (!geo) {
+    geo = new THREE.BufferGeometry();
+    posAttr = new THREE.BufferAttribute(new Float32Array(rec.V * 3), 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute("position", posAttr);
+    geo.setIndex(new THREE.BufferAttribute(rec.tri, 1));
+
+    mesh = new THREE.Mesh(geo, material);
+    scene.add(mesh);
+
+    // 底面轮廓线：直观显示"二维轮廓被向上拉伸"
+    lineGeo = new THREE.BufferGeometry();
+    const lp = new Float32Array(D.contour.nPoints * 3);
+    lineGeo.setAttribute("position", new THREE.BufferAttribute(lp, 3));
+    lineMesh = new THREE.LineLoop(
+      lineGeo,
+      new THREE.LineBasicMaterial({ color: 0x2fd4c4, transparent: true, opacity: 0.18 })
+    );
+    scene.add(lineMesh);
+  }
+
+  layers.bind(geo, rec, 'ipsc');
+  document.getElementById("ipShapeNote").textContent = SHAPE_DESC[name];
+  document.getElementById("ipGlTag").textContent = rec.s.hUm != null
+    ? `${SHAPE_CN[name]} · h = ${rec.s.hUm.toFixed(2)} µm（文献值）`
+    : `${SHAPE_CN[name]} · h ≈ ${rec.s.h.toFixed(1)} px（0.18 × 长轴）`;
+  // 三种形状包围盒差一倍，换形状要重新装框
+  userMoved = false;
+  fitCamera();
+}
+
+/* ---- 相位更新 ---- */
+
+const NPH = D.contour.nFrames;      // 40
+const nPts = D.contour.nPoints;     // 256
+const linePos = () => lineGeo.attributes.position.array;
+
+function applyPhase(ph) {
+  if (!rec) return;
+  ph = ((ph % NPH) + NPH) % NPH;
+
+  const f0 = Math.floor(ph) % NPH;
+  const f1 = (f0 + 1) % NPH;
+  const t = ph - Math.floor(ph);
+
+  const A = rec.frames[f0], B = rec.frames[f1];
+  const out = posAttr.array;
+  const n = out.length;
+  for (let i = 0; i < n; i++) out[i] = A[i] + (B[i] - A[i]) * t;
+  posAttr.needsUpdate = true;
+  layers.update(out);
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+
+  // 轮廓线
+  const r0 = D.contour.radius[f0], r1 = D.contour.radius[f1];
+  const c0 = D.contour.centers[f0], c1 = D.contour.centers[f1];
+  const cx = c0[0] + (c1[0] - c0[0]) * t;
+  const cy = c0[1] + (c1[1] - c0[1]) * t;
+  const lp = linePos();
+  for (let j = 0; j < nPts; j++) {
+    const r = r0[j] + (r1[j] - r0[j]) * t;
+    const th = -Math.PI + (j / nPts) * Math.PI * 2;
+    const px = cx + r * Math.cos(th);
+    const py = cy + r * Math.sin(th);
+    lp[j * 3]     = (px - CX) * SCALE;
+    lp[j * 3 + 1] = (0 - (rec.s.bboxMin[2] + rec.s.bboxSpan[2] / 2)) * SCALE - 0.005;
+    lp[j * 3 + 2] = (py - CY) * SCALE;
+  }
+  lineGeo.attributes.position.needsUpdate = true;
+  lineGeo.computeBoundingSphere();
+}
+
+/* ---- 相机 ---- */
+
+let az = -0.62, el = 0.52, dist = 3.0;
+let dragging = false, lastX = 0, lastY = 0, userMoved = false;
+const target = new THREE.Vector3(0, 0, 0);
+
+function updateCamera() {
+  const cy2 = Math.cos(el);
+  camera.position.set(
+    target.x + dist * cy2 * Math.sin(az),
+    target.y + dist * Math.sin(el),
+    target.z + dist * cy2 * Math.cos(az)
+  );
+  camera.lookAt(target);
+}
+
+/** 按实际顶点装框：包围盒的 8 个角会把斜放扁物体的范围估大，模型就缩了 */
+function fitCamera() {
+  if (!rec || !rec.frames || !rec.frames.length) return;
+  const pts = rec.frames[0];
+  const n = pts.length;
+  const step = 3 * Math.max(1, Math.floor(n / 3 / 900));   // 抽到 ~900 个点，够准又快
+
+  const tanV = Math.tan(camera.fov * Math.PI / 360);
+  const tanH = tanV * camera.aspect;
+
+  // 先按包围盒中心放一个初始 target，再迭代两次校正
+  if (rec.bounds) {
+    const b = rec.bounds;
+    target.set((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (b.z0 + b.z1) / 2);
+  } else {
+    target.set(0, 0, 0);
+  }
+
+  for (let iter = 0; iter < 3; iter++) {
+    const ce = Math.cos(el), se = Math.sin(el);
+    const dir = [ce * Math.sin(az), se, ce * Math.cos(az)];
+    const right = [Math.cos(az), 0, -Math.sin(az)];
+    const up = [
+      right[1] * dir[2] - right[2] * dir[1],
+      right[2] * dir[0] - right[0] * dir[2],
+      right[0] * dir[1] - right[1] * dir[0]
+    ];
+
+    let need = 0;
+    for (let i = 0; i < n; i += step) {
+      const px = pts[i] - target.x, py = pts[i + 1] - target.y, pz = pts[i + 2] - target.z;
+      const a = px * right[0] + py * right[1] + pz * right[2];
+      const c2 = px * up[0] + py * up[1] + pz * up[2];
+      const d = px * dir[0] + py * dir[1] + pz * dir[2];
+      need = Math.max(need, d + Math.abs(a) / tanH, d + Math.abs(c2) / tanV);
+    }
+    dist = Math.min(9.5, Math.max(1.4, need * 1.05));
+
+    let sxMin = Infinity, sxMax = -Infinity, syMin = Infinity, syMax = -Infinity;
+    for (let i = 0; i < n; i += step) {
+      const px = pts[i] - target.x, py = pts[i + 1] - target.y, pz = pts[i + 2] - target.z;
+      const a = px * right[0] + py * right[1] + pz * right[2];
+      const c2 = px * up[0] + py * up[1] + pz * up[2];
+      const d = px * dir[0] + py * dir[1] + pz * dir[2];
+      const dd = Math.max(0.05, dist - d);
+      const sx = a / dd, sy = c2 / dd;
+      if (sx < sxMin) sxMin = sx; if (sx > sxMax) sxMax = sx;
+      if (sy < syMin) syMin = sy; if (sy > syMax) syMax = sy;
+    }
+    const ox = (sxMin + sxMax) / 2 * dist;
+    const oy = (syMin + syMax) / 2 * dist;
+    target.x += right[0] * ox + up[0] * oy;
+    target.y += right[1] * ox + up[1] * oy;
+    target.z += right[2] * ox + up[2] * oy;
+  }
+  updateCamera();
+}
+
+canvas.addEventListener("pointerdown", (e) => {
+  dragging = true; userMoved = true;
+  lastX = e.clientX; lastY = e.clientY;
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener("pointermove", (e) => {
+  if (!dragging) return;
+  az -= (e.clientX - lastX) * 0.0095;
+  el = Math.min(1.42, Math.max(0.04, el + (e.clientY - lastY) * 0.0075));
+  lastX = e.clientX; lastY = e.clientY;
+  updateCamera();
+});
+const endDrag = () => { dragging = false; };
+canvas.addEventListener("pointerup", endDrag);
+canvas.addEventListener("pointercancel", endDrag);
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  dist = Math.min(9.5, Math.max(2.1, dist * (1 + e.deltaY * 0.0009)));
+  updateCamera();
+}, { passive: false });
+
+/* ---- 尺寸 ---- */
+
+function resizeGL() {
+  const w = glWrap.clientWidth;
+  const h = glWrap.clientHeight;
+  if (!w || !h) return;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  if (!userMoved) fitCamera();
+}
+
+/* ---- 视频 ---- */
+
+const vid = document.getElementById("ipVid");
+const vidBadge = document.getElementById("ipBadge");
+const cCanvas = document.getElementById("ipContour");
+const cCtx = cCanvas.getContext("2d");
+let curVideo = "cycle";
+
+const FPS_SRC = D.fps;                       // 90.0009
+const PERIOD = D.cycle.period_frames;        // 152
+const F0 = D.cycle.cycle_frames[0];          // 203
+
+function setVideo(kind) {
+  curVideo = kind;
+  vid.src = D.videos[kind].file;
+  vid.load();
+  vid.play().catch(() => {});
+  const v = D.videos[kind];
+  vidBadge.textContent = kind === "cycle"
+    ? `帧 ${v.frameRange[0]}–${v.frameRange[1]} · ${v.seconds.toFixed(2)} s · 循环`
+    : `原始 ${v.seconds.toFixed(2)} s · ${D.cycle.n_cycles_available.toFixed(1)} 个周期`;
+}
+
+/** 当前相位 [0,40) —— 以视频时间为唯一时钟 */
+let freeClock = 0;
+function currentPhase(dt) {
+  if (vid.readyState >= 2 && isFinite(vid.currentTime)) {
+    if (curVideo === "cycle") {
+      const d = vid.duration || D.videos.cycle.seconds;
+      return (vid.currentTime / d) * NPH;
+    }
+    const origFrame = vid.currentTime * FPS_SRC;
+    return (((origFrame - F0) / PERIOD) * NPH) % NPH;
+  }
+  // 视频还没就绪时模型自己转，避免一片死寂
+  freeClock += dt;
+  return (freeClock * 1.2) % NPH;
+}
+
+/* ---- 轮廓叠加 ---- */
+
+function drawContour(ph) {
+  const w = cCanvas.clientWidth, h = cCanvas.clientHeight;
+  if (!w || !h) return;
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  if (cCanvas.width !== Math.round(w * dpr) || cCanvas.height !== Math.round(h * dpr)) {
+    cCanvas.width = Math.round(w * dpr);
+    cCanvas.height = Math.round(h * dpr);
+  }
+  cCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  cCtx.clearRect(0, 0, w, h);
+
+  ph = ((ph % NPH) + NPH) % NPH;
+  const f0 = Math.floor(ph) % NPH;
+  const f1 = (f0 + 1) % NPH;
+  const t = ph - Math.floor(ph);
+
+  const cr = D.crop;
+  const sx = w / cr.w, sy = h / cr.h;
+
+  const r0 = D.contour.radius[f0], r1 = D.contour.radius[f1];
+  const c0 = D.contour.centers[f0], c1 = D.contour.centers[f1];
+  const cx = c0[0] + (c1[0] - c0[0]) * t;
+  const cy = c0[1] + (c1[1] - c0[1]) * t;
+
+  cCtx.beginPath();
+  for (let j = 0; j < nPts; j++) {
+    const r = r0[j] + (r1[j] - r0[j]) * t;
+    const th = -Math.PI + (j / nPts) * Math.PI * 2;
+    const ix = cx + r * Math.cos(th);
+    const iy = cy + r * Math.sin(th);
+    const x = (ix - cr.x) * sx;
+    const y = (iy - cr.y) * sy;
+    if (j === 0) cCtx.moveTo(x, y); else cCtx.lineTo(x, y);
+  }
+  cCtx.closePath();
+  cCtx.strokeStyle = "rgba(126, 232, 214, .92)";
+  cCtx.lineWidth = 1.6;
+  cCtx.shadowColor = "rgba(0,0,0,.55)";
+  cCtx.shadowBlur = 4;
+  cCtx.stroke();
+  cCtx.shadowBlur = 0;
+
+  // 质心
+  const mx = (cx - cr.x) * sx, my = (cy - cr.y) * sy;
+  cCtx.beginPath();
+  cCtx.arc(mx, my, 2.4, 0, Math.PI * 2);
+  cCtx.fillStyle = "rgba(126, 232, 214, .95)";
+  cCtx.fill();
+}
+
+/* ---- 体积曲线 ---- */
+
+const chart = document.getElementById("ipChart");
+const cctx = chart.getContext("2d");
+const PAD = { l: 52, r: 16, t: 12, b: 30 };
+let chartW = 0, chartH = 0;
+
+function resizeChart() {
+  const w = chart.parentElement.clientWidth;
+  if (!w) return;
+  // 图表高度跟着右列「实测数据」的 13 行走，两列底边才不空一块
+  const h = Math.max(200, Math.min(330, w * 0.40));
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  chartW = w; chartH = h;
+  chart.style.height = h + "px";
+  chart.width = Math.round(w * dpr);
+  chart.height = Math.round(h * dpr);
+  cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+const SERIES_COLOR = { stretch: "#f2a35c", dome: "#2fd4c4", ellipsoid: "#a98cf0" };
+// 三种形状归一化后几乎完全重合，用线型区分，否则只看得见最上面那条
+const SERIES_DASH = { stretch: [7, 4], dome: [], ellipsoid: [2, 3] };
+
+let chartMode = "norm";
+
+/**
+ * 三种形状的绝对体积差约 2 倍（椭球上下对称），但相对收缩幅度完全相同
+ * （实测归一化后两两最大差 3.5e-5 个百分点）。用绝对体积画，三条线会被拉开成
+ * 三根接近水平的线，11% 的搏动看不见；用归一化画，三条几乎重合，又像只有一条。
+ * 所以给两个视角：归一化看"搏动波形一致"，绝对体积看"量级差异"。
+ */
+function normVol(s) {
+  const v = D.shapes[s].volume;
+  const mx = Math.max(...v);
+  return v.map(x => x / mx * 100);
+}
+const NORM = {};
+for (const s of SHAPES) NORM[s] = normVol(s);
+
+// 网格顶点是像素单位，体积按 (µm/px)³ 折成 µm³，与数据面板、注释里的数字同单位
+const PX3_TO_UM3 = Math.pow(D.bioGeom[curShape].um_per_px, 3);
+const VOL_UM3 = {};
+for (const s of SHAPES) VOL_UM3[s] = D.shapes[s].volume.map(x => x * PX3_TO_UM3);
+const ABS_MIN = Math.min(...SHAPES.map(s => D.shapes[s].volRange[0])) * PX3_TO_UM3;
+const ABS_MAX = Math.max(...SHAPES.map(s => D.shapes[s].volRange[1])) * PX3_TO_UM3;
+
+function drawChart(ph) {
+  if (!chartW) return;
+  const w = chartW, h = chartH;
+  cctx.clearRect(0, 0, w, h);
+
+  const x0 = PAD.l, x1 = w - PAD.r, y0 = PAD.t, y1 = h - PAD.b;
+  const X = (p) => x0 + (p / NPH) * (x1 - x0);
+
+  const isNorm = chartMode === "norm";
+  // 绝对体积模式不从 0 起，否则三条曲线各只占 3% 高度，11% 的搏动看不出来。
+  // 下界取最小体积的 0.97，既能看出各自起伏，又保留三者的量级差。
+  const YMIN = isNorm ? 86.5 : ABS_MIN * 0.97;
+  const YMAX = isNorm ? 100.8 : ABS_MAX * 1.02;
+  const Y = (v) => y1 - ((v - YMIN) / (YMAX - YMIN)) * (y1 - y0);
+  const series = (s) => isNorm ? NORM[s] : VOL_UM3[s];
+
+  // 网格与刻度
+  cctx.font = '10.5px "Noto Sans SC Medium", "Microsoft YaHei", sans-serif';
+  cctx.textAlign = "right";
+  cctx.textBaseline = "middle";
+  const ticks = isNorm ? [88, 90, 92, 94, 96, 98, 100]
+                       : [1.5e5, 2e5, 2.5e5, 3e5].filter(v => v >= YMIN && v <= YMAX);
+
+  for (const v of ticks) {
+    const y = Y(v);
+    cctx.beginPath();
+    cctx.moveTo(x0, y); cctx.lineTo(x1, y);
+    cctx.strokeStyle = "#1a2431";
+    cctx.lineWidth = 1;
+    cctx.stroke();
+    cctx.fillStyle = "#7d8fa1";
+    cctx.fillText(isNorm ? v + "%" : (v / 1e3).toFixed(0), x0 - 8, y);
+  }
+  cctx.save();
+  cctx.translate(13, (y0 + y1) / 2);
+  cctx.rotate(-Math.PI / 2);
+  cctx.textAlign = "center";
+  cctx.fillStyle = "#7d8fa1";
+  cctx.fillText(isNorm ? "相对周期内最大体积" : "体积 / ×10³ µm³", 0, 0);
+  cctx.restore();
+
+  // x 轴相位
+  cctx.textAlign = "center";
+  cctx.textBaseline = "top";
+  cctx.fillStyle = "#7d8fa1";
+  for (let p = 0; p <= NPH; p += 10) {
+    cctx.beginPath();
+    cctx.moveTo(X(p), y1); cctx.lineTo(X(p), y1 + 4);
+    cctx.strokeStyle = "#2b3a4a"; cctx.stroke();
+    // 40 个相位、每 10 格一标，刻度落在 0 / 0.25 / 0.5 / 0.75 / 1，保留两位才不出现 0.3 这种四舍五入
+    cctx.fillText((p / NPH).toFixed(2), X(p), y1 + 7);
+  }
+  cctx.fillStyle = "#7d8fa1";
+  cctx.fillText("跳动相位", (x0 + x1) / 2, h - 12);
+
+  // 归一化模式下三条曲线重合到 3.5e-5 个百分点，画三条等于画一条，
+  // 所以只画当前形状；绝对体积模式才画三条，用来看量级差。
+  const drawList = isNorm ? [curShape] : SHAPES;
+  for (const s of drawList) {
+    const vol = series(s);
+    const active = s === curShape;
+    cctx.beginPath();
+    for (let k = 0; k <= NPH; k++) {
+      const kk = k % NPH;
+      const x = X(k), y = Y(vol[kk]);
+      if (k === 0) cctx.moveTo(x, y); else cctx.lineTo(x, y);
+    }
+    cctx.strokeStyle = SERIES_COLOR[s];
+    cctx.lineWidth = active ? 2.0 : 1.3;
+    cctx.globalAlpha = active ? 1 : 0.55;
+    cctx.setLineDash(SERIES_DASH[s]);
+    cctx.stroke();
+    cctx.setLineDash([]);
+    cctx.globalAlpha = 1;
+  }
+
+  // 当前相位标记
+  ph = ((ph % NPH) + NPH) % NPH;
+  const kx = X(ph);
+  cctx.beginPath();
+  cctx.moveTo(kx, y0); cctx.lineTo(kx, y1);
+  cctx.strokeStyle = "rgba(226,238,247,.34)";
+  cctx.lineWidth = 1;
+  cctx.setLineDash([3, 3]);
+  cctx.stroke();
+  cctx.setLineDash([]);
+
+  const k0 = Math.floor(ph) % NPH, k1 = (k0 + 1) % NPH, tt = ph - Math.floor(ph);
+  for (const s of (isNorm ? [curShape] : SHAPES)) {
+    const vol = series(s);
+    const v = vol[k0] + (vol[k1] - vol[k0]) * tt;
+    const active = s === curShape;
+    cctx.beginPath();
+    cctx.arc(kx, Y(v), active ? 3.6 : 2.2, 0, Math.PI * 2);
+    cctx.fillStyle = SERIES_COLOR[s];
+    cctx.globalAlpha = active ? 1 : 0.55;
+    cctx.fill();
+    cctx.globalAlpha = 1;
+    if (active) {
+      cctx.strokeStyle = "#0a1219"; cctx.lineWidth = 1.4; cctx.stroke();
+    }
+  }
+}
+
+/* ---- 数据面板 ---- */
+
+function fmt(n, d = 0) {
+  return n.toLocaleString("zh-CN", { minimumFractionDigits: d, maximumFractionDigits: d });
+}
+
+function fillFacts() {
+  const s = D.shapes[curShape];
+  const c = D.cycle;
+  const hTxt = s.hUm != null
+    ? `${s.hUm.toFixed(2)} µm（文献值）`
+    : `${s.h.toFixed(1)} px（0.18 × 长轴）`;
+  const volTxt = s.volRangeUm3
+    ? `${fmt(s.volRangeUm3[0] / 1e3, 0)} – ${fmt(s.volRangeUm3[1] / 1e3, 0)} ×10³ µm³`
+    : `${fmt(s.volRange[0] / 1e6, 2)} – ${fmt(s.volRange[1] / 1e6, 2)} ×10⁶ px³`;
+  const rows = [
+    ["搏动频率", `${c.bpm.toFixed(2)} BPM`, true],
+    ["周期", `${c.period_sec.toFixed(3)} s（${c.period_frames} 帧 @ ${c.fps.toFixed(1)} fps）`],
+    ["频率分辨率", `±${c.freq_resolution_bpm.toFixed(2)} BPM`],
+    ["所用片段", `${c.T} 帧 / ${(c.T / c.fps).toFixed(2)} s`],
+    ["可切出周期数", `${c.n_cycles_available.toFixed(2)} 个`],
+    ["单周期取样", `帧 ${c.cycle_frames[0]}–${c.cycle_frames[1]}，${c.n_cycle_frames} 相位`],
+    ["轮廓点数", `${c.n_points} 点 / 相位`],
+    ["轮廓面积调制", `${(c.area_modulation * 100).toFixed(2)} %`],
+    ["平均半径调制", `${(c.radius_modulation * 100).toFixed(2)} %`],
+    ["细胞高度 h", hTxt, true],
+    ["模型体积范围", volTxt],
+    ["体积收缩幅度", `${s.volContraction.toFixed(2)} %`, true],
+    ["表面积收缩幅度", `${s.areaContraction.toFixed(2)} %`]
+  ];
+  document.getElementById("ipFacts").innerHTML = rows.map(([k, v, hi]) =>
+    `<div class="fact"><span>${k}</span><b${hi ? ' class="hi"' : ""}>${v}</b></div>`
+  ).join("");
+
+  document.getElementById("ipBpm").textContent = c.bpm.toFixed(1);
+  document.getElementById("ipPeriod").textContent = c.period_sec.toFixed(2);
+  document.getElementById("ipContr").textContent = s.volContraction.toFixed(1) + "%";
+}
+
+function fillNote() {
+  const s = D.shapes[curShape];
+  const c = D.cycle;
+  const kv = (k, v) => `<span class="kv"><i>${k}</i><b>${v}</b></span>`;
+  const line = (h) => `<div class="note-line">${h}</div>`;
+  let lines;
+
+  // 图例：归一化下三条重合只画当前形状，就不必列三个
+  const leg = document.getElementById("ipChartLegend");
+  leg.innerHTML = (chartMode === "norm" ? [curShape] : SHAPES).map((k) =>
+    `<span style="color:${SERIES_COLOR[k]}"${k === curShape ? "" : ' class="off"'}>`
+    + `<i style="border-top-style:${SERIES_DASH[k].length ? "dashed" : "solid"}"></i>`
+    + `${SHAPE_CN[k]}</span>`
+  ).join("");
+
+  if (chartMode === "norm") {
+    lines = [
+      line(kv("相位", `${c.n_cycle_frames}`) +
+           kv("轮廓点", `${c.n_points} / 相位`) +
+           kv("归一化后三形状最大差", "0.000035 个百分点")),
+      line(kv("体积收缩", `${s.volContraction.toFixed(2)} %`) +
+           kv("表面积收缩", `${s.areaContraction.toFixed(2)} %`)),
+      line(kv("轮廓面积调制", `${(c.area_modulation * 100).toFixed(2)} %`) +
+           kv("平均半径调制", `${(c.radius_modulation * 100).toFixed(2)} %`))
+    ];
+  } else {
+    const rng = (k) => {
+      const v = D.shapes[k].volRangeUm3;
+      return `${fmt(v[0] / 1e3, 1)} – ${fmt(v[1] / 1e3, 1)}`;
+    };
+    lines = [
+      line(kv("拉伸", rng("stretch")) +
+           kv("圆顶", rng("dome")) +
+           kv("椭球", rng("ellipsoid")) +
+           kv("单位", "×10³ µm³")),
+      line(kv("圆顶 / 拉伸", "0.81") +
+           kv("椭球 / 圆顶", "2.00") +
+           kv("体积收缩", `${s.volContraction.toFixed(2)} %`))
+    ];
+  }
+  document.getElementById("ipChartNote").innerHTML = lines.join("");
+
+  document.getElementById("ipSrc").textContent =
+    `诱导多能干细胞来源的心肌细胞簇（录像编号 9-D2-2）。${c.size[0]} × ${c.size[1]}，${c.fps.toFixed(1)} 帧/秒，共 ${c.T} 帧。`;
+  document.getElementById("ipBio").textContent =
+    '投影轮廓与搏动周期由视频提取，三维形态和体积依据几何假设估算。细胞核与线粒体仅作结构示意。';
+}
+
+/* ---- 主循环 ---- */
+
+let active = false;
+let last = performance.now();
+let phase = 0;
+
+function tick(now) {
+  if (!active) return;
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+
+  phase = currentPhase(dt);
+  applyPhase(phase);
+  drawContour(phase);
+  drawChart(phase);
+
+  if (!dragging && !userMoved) az += dt * 0.16;
+  else if (!dragging) az += dt * 0.045;
+  updateCamera();
+
+  renderer.render(scene, camera);
+  requestAnimationFrame(tick);
+}
+
+/* ---- 尺寸同步 ---- */
+
+function syncHeight() {
+  const stage = document.querySelector("#part-ipsc .stage");
+  if (stage && stage.clientHeight > 0) {
+    // 窄屏时 stage 会很高，给 3D 面板封个顶，免得模型被拉成一整屏
+    glWrap.style.height = Math.min(stage.clientHeight, 640) + "px";
+  }
+}
+
+function relayout() {
+  if (!active) return;
+  syncHeight();
+  resizeGL();
+  resizeChart();
+}
+
+/* ---- UI ---- */
+
+document.getElementById("ipVideoSeg").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  for (const x of e.currentTarget.querySelectorAll("button")) x.classList.toggle("on", x === b);
+  setVideo(b.dataset.v);
+});
+
+document.getElementById("ipShapeSeg").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  for (const x of e.currentTarget.querySelectorAll("button")) x.classList.toggle("on", x === b);
+  curShape = b.dataset.s;
+  buildForShape(curShape);
+  fillFacts();
+  fillNote();
+});
+
+document.getElementById("ipWire").addEventListener("change", (e) => {
+  material.wireframe = e.target.checked;
+  material.needsUpdate = true;
+});
+
+/* ---- 调色盘 ---- */
+
+let palette = null;
+
+function setupPalette() {
+  palette = PAL.mount({
+    hex: "#5f8c8e",
+    key: "ipsc.gl.main",
+    wrapEl: glWrap,
+    material,
+    fillLight: fill,
+    lineMaterial: lineMesh ? lineMesh.material : null,
+    // 出厂色用原常量，不走推导，保证默认态与改动前一致
+    factory: {
+      emissive: "#0a1b1d",
+      fill: "#2fd4c4",
+      line: "#2fd4c4",
+      glow: "rgba(47, 212, 196, .07)"
+    },
+    inputs: [
+      document.getElementById("ipPalR"),
+      document.getElementById("ipPalG"),
+      document.getElementById("ipPalB")
+    ],
+    dot: document.getElementById("ipPalDot"),
+    out: document.getElementById("ipPalHex"),
+    rst: document.getElementById("ipPalRst")
+  });
+}
+
+document.getElementById("ipChartSeg").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  for (const x of e.currentTarget.querySelectorAll("button")) x.classList.toggle("on", x === b);
+  chartMode = b.dataset.m;
+  fillNote();
+});
+
+/* ---- 启动 ---- */
+
+function boot() {
+  buildForShape(curShape);
+  setVideo("cycle");
+  fillFacts();
+  fillNote();
+  setupPalette();   // 轮廓线在 buildForShape 里才建出来，得等它
+
+  vid.addEventListener("loadedmetadata", () => {
+    requestAnimationFrame(relayout);
+  }, { once: true });
+}
+
+window.__parts.ipsc = {
+  show() {
+    if (active) return;
+    active = true;
+    last = performance.now();
+    requestAnimationFrame(() => { relayout(); requestAnimationFrame(tick); });
+    if (vid.readyState >= 2) vid.play().catch(() => {});
+  },
+  hide() {
+    active = false;
+    vid.pause();
+  },
+  resize() { relayout(); },
+  toggleVideo() {
+    if (vid.paused) vid.play().catch(() => {}); else vid.pause();
+  },
+  boot
+};
+
+})();
+
+/* ==================================================================
+   第二部分：成年心肌细胞三组药物干预
+   ================================================================== */
+(function () {
+
+const D = window.DSH_ADULT;
+const TAGS = D.tags;
+const TAG_CN = {};
+for (const t of TAGS) TAG_CN[t] = D.shapes[t].label;
+const TAG_COLOR = { CTR: "#dce8f2", ISO: "#f2a35c", VERA: "#7aa8f7" };
+const TAG_DASH = { CTR: [], ISO: [7, 4], VERA: [2, 3] };
+
+const SCALE = 1 / 240;          // 图像像素 -> three 单位
+
+/* ---- 数据解码 ---- */
+
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+const TRI = new Uint32Array(b64ToBytes(D.tri).buffer);
+
+const cache = new Map();
+
+function decodeShape(tag) {
+  if (cache.has(tag)) return cache.get(tag);
+  const s = D.shapes[tag];
+  const bytes = b64ToBytes(s.payload);
+  const q = new Int16Array(bytes.buffer, 0, s.nFrames * s.nVerts * 3);
+  const F = s.nFrames, V = s.nVerts;
+  const lo = s.bboxMin, sp = s.bboxSpan;
+  const yMid = lo[2] + sp[2] / 2;
+  const frames = new Array(F);
+  for (let f = 0; f < F; f++) {
+    const arr = new Float32Array(V * 3);
+    const base = f * V * 3;
+    for (let v = 0; v < V; v++) {
+      const i = base + v * 3;
+      const px = (q[i] + 32768) / 65535 * sp[0] + lo[0];
+      const py = (q[i + 1] + 32768) / 65535 * sp[1] + lo[1];
+      const pz = (q[i + 2] + 32768) / 65535 * sp[2] + lo[2];
+      const o = v * 3;
+      arr[o]     = px * SCALE;
+      arr[o + 1] = (pz - yMid) * SCALE;
+      arr[o + 2] = py * SCALE;
+    }
+    frames[f] = arr;
+  }
+  const rec = { s, frames, F, V };
+  const b = {
+    x0: lo[0] * SCALE, x1: (lo[0] + sp[0]) * SCALE,
+    y0: (lo[2] - yMid) * SCALE, y1: (lo[2] + sp[2] - yMid) * SCALE,
+    z0: lo[1] * SCALE, z1: (lo[1] + sp[1]) * SCALE
+  };
+  rec.bounds = b;
+  cache.set(tag, rec);
+  return rec;
+}
+
+/* ---- three.js ---- */
+
+const glWrap = document.getElementById("adGlWrap");
+const canvas = document.getElementById("adGl");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x070c12);
+const camera = new THREE.PerspectiveCamera(34, 1, 0.05, 100);
+
+scene.add(new THREE.HemisphereLight(0xe0f3ff, 0x455158, 1.1));
+const key = new THREE.DirectionalLight(0xfff5ec, 1.5);
+key.position.set(2.4, 5.0, 3.0); scene.add(key);
+const fill = new THREE.DirectionalLight(0x2fd4c4, 0.7);
+fill.position.set(-3.2, 1.8, -2.6); scene.add(fill);
+const rim = new THREE.DirectionalLight(0x7aa8f7, 0.5);
+rim.position.set(0, -2.6, 1.6); scene.add(rim);
+
+const material = new THREE.MeshStandardMaterial({
+  color: 0x6d8b98, emissive: 0x0b1a21,
+  roughness: 0.78, metalness: 0,
+  side: THREE.DoubleSide
+});
+
+let curTag = "CTR";
+let rec = null, geo = null, mesh = null, posAttr = null;
+
+const layers = modelLayers('ad', scene, material);
+function buildForTag(tag) {
+  rec = decodeShape(tag);
+  if (!geo) {
+    geo = new THREE.BufferGeometry();
+    posAttr = new THREE.BufferAttribute(new Float32Array(rec.V * 3), 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute("position", posAttr);
+    geo.setIndex(new THREE.BufferAttribute(TRI, 1));
+    mesh = new THREE.Mesh(geo, material);
+    scene.add(mesh);
+  }
+  layers.bind(geo, rec, tag);
+  const f = D.facts[tag];
+  document.getElementById("adGlTag").textContent =
+    `${TAG_CN[tag]} · ${f.Ldiast.toFixed(0)} × ${f.W.toFixed(0)} × ${f.h.toFixed(1)} µm`;
+  document.getElementById("adShapeTitle").innerHTML =
+    `三维模型<em>${TAG_CN[tag]}</em>`;
+  // 三组长轴差 10 µm 上下，换组要重新装框
+  userMoved = false;
+  fitCamera();
+}
+
+function applyPhase(u) {
+  if (!rec) return;
+  const F = rec.F;
+  const ph = ((u % 1) + 1) % 1 * F;
+  const f0 = Math.floor(ph) % F;
+  const f1 = (f0 + 1) % F;
+  const t = ph - Math.floor(ph);
+  const A = rec.frames[f0], B = rec.frames[f1];
+  const out = posAttr.array;
+  for (let i = 0; i < out.length; i++) out[i] = A[i] + (B[i] - A[i]) * t;
+  posAttr.needsUpdate = true;
+  layers.update(out);
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+}
+
+let az = -0.42, el = 0.62, dist = 2.55;
+let dragging = false, lastX = 0, lastY = 0, userMoved = false;
+const target = new THREE.Vector3(0, 0, 0);
+
+function updateCamera() {
+  const ce = Math.cos(el);
+  camera.position.set(
+    target.x + dist * ce * Math.sin(az),
+    target.y + dist * Math.sin(el),
+    target.z + dist * ce * Math.cos(az)
+  );
+  camera.lookAt(target);
+}
+
+/** 按包围盒装框；长轴细胞是扁条，固定距离会让它顶到边或缩成一条线 */
+function fitCamera() {
+  if (!rec || !rec.bounds) return;
+  const b = rec.bounds;
+  target.set((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (b.z0 + b.z1) / 2);
+  const ce = Math.cos(el), se = Math.sin(el);
+  const dir = [ce * Math.sin(az), se, ce * Math.cos(az)];
+  const right = [Math.cos(az), 0, -Math.sin(az)];
+  const up = [
+    right[1] * dir[2] - right[2] * dir[1],
+    right[2] * dir[0] - right[0] * dir[2],
+    right[0] * dir[1] - right[1] * dir[0]
+  ];
+  const tanH = Math.tan(camera.fov * Math.PI / 360) * camera.aspect;
+  const tanV = Math.tan(camera.fov * Math.PI / 360);
+  let need = 0;
+  for (const x of [b.x0, b.x1]) for (const y of [b.y0, b.y1]) for (const z of [b.z0, b.z1]) {
+    const p = [x - target.x, y - target.y, z - target.z];
+    const a = p[0] * right[0] + p[1] * right[1] + p[2] * right[2];
+    const c2 = p[0] * up[0] + p[1] * up[1] + p[2] * up[2];
+    const d = p[0] * dir[0] + p[1] * dir[1] + p[2] * dir[2];
+    need = Math.max(need, d + Math.abs(a) / tanH, d + Math.abs(c2) / tanV);
+  }
+  dist = Math.min(9.0, Math.max(1.2, need * 1.05));
+  updateCamera();
+}
+
+canvas.addEventListener("pointerdown", (e) => {
+  dragging = true; userMoved = true;
+  lastX = e.clientX; lastY = e.clientY;
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener("pointermove", (e) => {
+  if (!dragging) return;
+  az -= (e.clientX - lastX) * 0.0095;
+  el = Math.min(1.45, Math.max(0.03, el + (e.clientY - lastY) * 0.0075));
+  lastX = e.clientX; lastY = e.clientY;
+  updateCamera();
+});
+const endDrag = () => { dragging = false; };
+canvas.addEventListener("pointerup", endDrag);
+canvas.addEventListener("pointercancel", endDrag);
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  dist = Math.min(9.0, Math.max(1.3, dist * (1 + e.deltaY * 0.0009)));
+  updateCamera();
+}, { passive: false });
+
+function resizeGL() {
+  const w = glWrap.clientWidth, h = glWrap.clientHeight;
+  if (!w || !h) return;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  if (!userMoved) fitCamera();
+}
+
+/* ---- 视频 ---- */
+
+const vid = document.getElementById("adVid");
+const vidBadge = document.getElementById("adBadge");
+const phaseBadge = document.getElementById("adPhaseBadge");
+const cCanvas = document.getElementById("adContour");
+const cCtx = cCanvas.getContext("2d");
+let curVideo = "cycle";
+
+function curCycle() { return D.cycle[curTag]; }
+
+function setVideo(kind) {
+  curVideo = kind;
+  const v = D.videos[curTag] && D.videos[curTag][kind];
+  if (!v) { vidBadge.textContent = "无视频"; return; }
+  vid.src = v.file;
+  vid.load();
+  vid.play().catch(() => {});
+  vidBadge.textContent = kind === "cycle"
+    ? `${v.frames} 帧 · ${v.seconds.toFixed(2)} s · 循环`
+    : `原始 ${v.seconds.toFixed(1)} s · ${curCycle().nCycles} 个周期`;
+  const c = curCycle();
+  document.getElementById("adVidNote").textContent =
+    `${curTag} · ${c.fps.toFixed(0)} fps · ${c.periodSec.toFixed(3)} s/周期`;
+}
+
+/** 归一化相位 u ∈ [0,1)，0 = 收缩峰 */
+let freeClock = 0;
+function currentPhase(dt) {
+  const c = curCycle();
+  if (vid.readyState >= 2 && isFinite(vid.currentTime)) {
+    if (curVideo === "cycle") {
+      const d = vid.duration || c.periodSec;
+      return ((vid.currentTime / d) % 1 + 1) % 1;
+    }
+    const origFrame = vid.currentTime * c.fps;
+    return ((((origFrame - c.cycleFrames[0]) / c.periodFrames) % 1) + 1) % 1;
+  }
+  freeClock += dt;
+  return (freeClock * 0.85) % 1;
+}
+
+/* ---- 轮廓叠加 ---- */
+
+function drawContour(u) {
+  const w = cCanvas.clientWidth, h = cCanvas.clientHeight;
+  if (!w || !h) return;
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  if (cCanvas.width !== Math.round(w * dpr) || cCanvas.height !== Math.round(h * dpr)) {
+    cCanvas.width = Math.round(w * dpr);
+    cCanvas.height = Math.round(h * dpr);
+  }
+  cCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  cCtx.clearRect(0, 0, w, h);
+
+  const ct = D.contour[curTag];
+  const NP = ct.nPhase, NS = ct.nS;
+  const ph = (((u % 1) + 1) % 1) * NP;
+  const p0 = Math.floor(ph) % NP, p1 = (p0 + 1) % NP, t = ph - Math.floor(ph);
+
+  const c = ct.center;
+  const a = ct.angle * Math.PI / 180;
+  const mj = [Math.cos(a), Math.sin(a)];
+  const mn = [-Math.sin(a), Math.cos(a)];
+  const L = ct.L[p0] + (ct.L[p1] - ct.L[p0]) * t;
+
+  // 视频按 contain 铺进 640×200 的框，等比缩放 + 居中
+  const s = Math.min(w / 640, h / 200);
+  const ox = (w - 640 * s) / 2, oy = (h - 200 * s) / 2;
+
+  const P = [];
+  for (let side = -1; side <= 1; side += 2) {
+    const pts = [];
+    for (let j = 0; j < NS; j++) {
+      const wj = ct.w[p0][j] + (ct.w[p1][j] - ct.w[p0][j]) * t;
+      const ss = (j + 0.5) / NS - 0.5;
+      const bx = c[0] + ss * L * mj[0];
+      const by = c[1] + ss * L * mj[1];
+      pts.push([bx + side * wj * mn[0], by + side * wj * mn[1]]);
+    }
+    if (side < 0) P.push(...pts); else P.push(...pts.reverse());
+  }
+
+  cCtx.beginPath();
+  for (let i = 0; i < P.length; i++) {
+    const x = ox + P[i][0] * s, y = oy + P[i][1] * s;
+    if (i === 0) cCtx.moveTo(x, y); else cCtx.lineTo(x, y);
+  }
+  cCtx.closePath();
+  cCtx.strokeStyle = "rgba(255,255,255,.85)";
+  cCtx.lineWidth = 1.3;
+  cCtx.stroke();
+
+  cCtx.beginPath();
+  cCtx.arc(ox + c[0] * s, oy + c[1] * s, 2.2, 0, Math.PI * 2);
+  cCtx.fillStyle = "rgba(255,255,255,.9)";
+  cCtx.fill();
+
+  phaseBadge.textContent = `相位 ${(u * 100).toFixed(0)}% · 长轴 ${(L * D.facts[curTag].umPerPx).toFixed(1)} µm`;
+}
+
+/* ---- 体积曲线 ---- */
+
+const chart = document.getElementById("adChart");
+const cctx = chart.getContext("2d");
+const PAD = { l: 56, r: 18, t: 16, b: 32 };
+let chartW = 0, chartH = 0;
+
+function resizeChart() {
+  const w = chart.parentElement.clientWidth;
+  if (!w) return;
+  // 高度只看列宽，不看左列高度——否则两栏互相等对方，会来回抖
+  const h = Math.max(240, Math.min(360, w * 0.56));
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  chartW = w; chartH = h;
+  chart.style.height = h + "px";
+  chart.width = Math.round(w * dpr);
+  chart.height = Math.round(h * dpr);
+  cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  // 图表变高后左列 3D 面板跟着拉伸，画布要重新量一次
+  resizeGL();
+}
+
+const NORM = {};
+for (const t of TAGS) {
+  const v = D.shapes[t].volume;
+  const mx = Math.max(...v);
+  NORM[t] = v.map(x => x / mx * 100);
+}
+const ABS_MIN = Math.min(...TAGS.map(t => Math.min(...D.shapes[t].volume)));
+const ABS_MAX = Math.max(...TAGS.map(t => Math.max(...D.shapes[t].volume)));
+
+let chartMode = "norm";
+
+function drawChart(u) {
+  if (!chartW) return;
+  const w = chartW, h = chartH;
+  cctx.clearRect(0, 0, w, h);
+  const x0 = PAD.l, x1 = w - PAD.r, y0 = PAD.t, y1 = h - PAD.b;
+  const X = (p) => x0 + p * (x1 - x0);
+
+  const isNorm = chartMode === "norm";
+  const YMIN = isNorm ? 92 : ABS_MIN * 0.97;
+  const YMAX = isNorm ? 100.6 : ABS_MAX * 1.02;
+  const Y = (v) => y1 - ((v - YMIN) / (YMAX - YMIN)) * (y1 - y0);
+  const series = (t) => isNorm ? NORM[t] : D.shapes[t].volume;
+
+  cctx.font = '10.5px "Noto Sans SC Medium", "Microsoft YaHei", sans-serif';
+  cctx.textAlign = "right";
+  cctx.textBaseline = "middle";
+  const ticks = isNorm
+    ? [93, 95, 97, 99].filter(v => v >= YMIN && v <= YMAX)
+    : [11000, 12000, 13000, 14000].filter(v => v >= YMIN && v <= YMAX);
+  for (const v of ticks) {
+    const y = Y(v);
+    cctx.beginPath(); cctx.moveTo(x0, y); cctx.lineTo(x1, y);
+    cctx.strokeStyle = "#1a2431"; cctx.lineWidth = 1; cctx.stroke();
+    cctx.fillStyle = "#7d8fa1";
+    cctx.fillText(isNorm ? v + "%" : fmt(v, 0), x0 - 9, y);
+  }
+  cctx.save();
+  cctx.translate(13, (y0 + y1) / 2);
+  cctx.rotate(-Math.PI / 2);
+  cctx.textAlign = "center";
+  cctx.fillStyle = "#7d8fa1";
+  cctx.fillText(isNorm ? "相对周期内最大体积" : "体积 / µm³", 0, 0);
+  cctx.restore();
+
+  cctx.textAlign = "center";
+  cctx.textBaseline = "top";
+  cctx.fillStyle = "#7d8fa1";
+  for (let p = 0; p <= 1.0001; p += 0.2) {
+    cctx.beginPath(); cctx.moveTo(X(p), y1); cctx.lineTo(X(p), y1 + 4);
+    cctx.strokeStyle = "#2b3a4a"; cctx.stroke();
+    cctx.fillText(p.toFixed(1), X(p), y1 + 7);
+  }
+  cctx.fillText("相位（0 = 收缩峰）", (x0 + x1) / 2, h - 13);
+
+  for (const t of TAGS) {
+    const s = D.shapes[t];
+    const vol = series(t);
+    const active = t === curTag;
+    cctx.beginPath();
+    for (let k = 0; k <= s.nFrames; k++) {
+      const kk = k % s.nFrames;
+      const px = X(k === s.nFrames ? 1 : s.phase[kk]);
+      const y = Y(vol[kk]);
+      if (k === 0) cctx.moveTo(px, y); else cctx.lineTo(px, y);
+    }
+    cctx.strokeStyle = TAG_COLOR[t];
+    cctx.lineWidth = active ? 2.0 : 1.3;
+    cctx.globalAlpha = active ? 1 : 0.55;
+    cctx.setLineDash(TAG_DASH[t]);
+    cctx.stroke();
+    cctx.setLineDash([]);
+    cctx.globalAlpha = 1;
+  }
+
+  const kx = X(u);
+  cctx.beginPath(); cctx.moveTo(kx, y0); cctx.lineTo(kx, y1);
+  cctx.strokeStyle = "rgba(226,238,247,.26)"; cctx.lineWidth = 1;
+  cctx.setLineDash([3, 3]); cctx.stroke(); cctx.setLineDash([]);
+
+  for (const t of TAGS) {
+    const s = D.shapes[t];
+    const vol = series(t);
+    const ph = ((u % 1) + 1) % 1;
+    const fi = ph * s.nFrames;
+    const k0 = Math.floor(fi) % s.nFrames, k1 = (k0 + 1) % s.nFrames;
+    const tt = fi - Math.floor(fi);
+    const v = vol[k0] + (vol[k1] - vol[k0]) * tt;
+    const active = t === curTag;
+    cctx.beginPath();
+    cctx.arc(kx, Y(v), active ? 3.6 : 2.2, 0, Math.PI * 2);
+    cctx.fillStyle = TAG_COLOR[t];
+    cctx.globalAlpha = active ? 1 : 0.55;
+    cctx.fill(); cctx.globalAlpha = 1;
+    if (active) { cctx.strokeStyle = "#0a1219"; cctx.lineWidth = 1.4; cctx.stroke(); }
+  }
+}
+
+/* ---- 数据面板 ---- */
+
+function fmt(n, d = 0) {
+  return n.toLocaleString("zh-CN", { minimumFractionDigits: d, maximumFractionDigits: d });
+}
+
+function fillFacts() {
+  const f = D.facts[curTag];
+  const c = curCycle();
+  const rows = [
+    ["搏动频率", `${f.bpm.toFixed(2)} BPM`, true],
+    ["周期", `${f.periodSec.toFixed(3)} s / ${c.periodFrames.toFixed(1)} 帧`, false],
+    ["舒张长轴", `${f.Ldiast.toFixed(1)} µm`],
+    ["收缩长轴", `${f.Lsyst.toFixed(1)} µm`],
+    ["长轴缩短分数", `${f.FS.toFixed(2)} %`, true],
+    ["长轴调制", `${f.Lmod.toFixed(2)} %`],
+    ["短轴宽度", `${f.W.toFixed(1)} µm`],
+    ["短轴调制", `${f.Wmod.toFixed(2)} %`],
+    ["长宽比", f.ratio.toFixed(2)],
+    ["细胞高度 h", `${f.h.toFixed(1)} µm（假设）`, true],
+    ["像素标定", `${f.umPerPx.toFixed(4)} µm/px`],
+    ["模型体积", `${fmt(f.volRange[0])} – ${fmt(f.volRange[1])} µm³`],
+    ["三维体积收缩", `${f.volContraction.toFixed(2)} %`, true],
+    ["表面积调制", `${f.areaMod.toFixed(2)} %`],
+    ["缩短时程", `${f.tShort.toFixed(1)} ms`],
+    ["RT50", `${f.rt50.toFixed(1)} ms`],
+    ["半宽剖面", `${f.nS} 站位 × ${f.nPhase} 相位`],
+    ["三维网格", `${f.nPhaseOut} 相位 · 7146 顶点`],
+    ["触边站位", `${f.clipStation} / ${f.nS}`],
+    ["画幅触边帧数", `上 ${f.touchTop} · 下 ${f.touchBottom}`]
+  ];
+  document.getElementById("adFacts").innerHTML = rows.map(([k, v, hi]) =>
+    `<div class="fact"><span>${k}</span><b${hi ? ' class="hi"' : ""}>${v}</b></div>`
+  ).join("");
+
+  document.getElementById("adBpm").textContent = f.bpm.toFixed(1);
+  document.getElementById("adFs").textContent = f.FS.toFixed(1) + "%";
+  document.getElementById("adContr").textContent = f.volContraction.toFixed(1) + "%";
+  document.getElementById("adFactsTitle").innerHTML =
+    `实测数据<em>${TAG_CN[curTag]}</em>`;
+}
+
+function fillNote() {
+  const f = D.facts[curTag];
+  const kv = (k, v) => `<span class="kv"><i>${k}</i><b>${v}</b></span>`;
+  const line = (h) => `<div class="note-line">${h}</div>`;
+  const pct = (x) => `${x.toFixed(2)} %`;
+  let lines;
+
+  // 三组同图，图例必须有，否则黑线之外那两条分不清是谁
+  document.getElementById("adChartLegend").innerHTML = TAGS.map((t) =>
+    `<span style="color:${TAG_COLOR[t]}"${t === curTag ? "" : ' class="off"'}>`
+    + `<i style="border-top-style:${TAG_DASH[t].length ? "dashed" : "solid"}"></i>`
+    + `${TAG_CN[t]}</span>`
+  ).join("");
+
+  if (chartMode === "norm") {
+    lines = [
+      line(kv("CTR", pct(D.facts.CTR.volContraction)) +
+           kv("ISO", pct(D.facts.ISO.volContraction)) +
+           kv("VERA", pct(D.facts.VERA.volContraction)) +
+           kv("采样", "24 相位")),
+      line(kv("当前组长轴缩短", pct(f.FS)) +
+           kv("短轴增宽", pct(f.Wmod)) +
+           kv("体积收缩", pct(f.volContraction))),
+      line(kv("相位箱", `${f.msPerBin.toFixed(1)} ms`) +
+           kv("收缩期", "3–4 相位箱") +
+           kv("RT50", `${f.rt50.toFixed(1)} ms`))
+    ];
+  } else {
+    const rng = (t) => {
+      const v = D.facts[t].volRange;
+      return `${fmt(v[0])} – ${fmt(v[1])}`;
+    };
+    lines = [
+      line(kv("CTR", rng("CTR")) + kv("ISO", rng("ISO")) + kv("VERA", rng("VERA")) +
+           kv("单位", "µm³")),
+      line(kv("当前组体积收缩", pct(f.volContraction)) +
+           kv("长轴缩短", pct(f.FS)) +
+           kv("短轴增宽", pct(f.Wmod)))
+    ];
+  }
+  document.getElementById("adChartNote").innerHTML = lines.join("");
+}
+
+/* ---- 主循环 ---- */
+
+let active = false;
+let last = performance.now();
+let uPhase = 0;
+
+function tick(now) {
+  if (!active) return;
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  uPhase = currentPhase(dt);
+  applyPhase(uPhase);
+  drawContour(uPhase);
+  drawChart(uPhase);
+  if (!dragging) az += dt * 0.12;
+  updateCamera();
+  renderer.render(scene, camera);
+  requestAnimationFrame(tick);
+}
+
+function relayout() {
+  if (!active) return;
+  resizeGL();
+  resizeChart();
+}
+
+/* ---- UI ---- */
+
+document.getElementById("adTagSeg").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  for (const x of e.currentTarget.querySelectorAll("button")) x.classList.toggle("on", x === b);
+  curTag = b.dataset.t;
+  buildForTag(curTag);
+  setVideo(curVideo);
+  fillFacts();
+  fillNote();
+});
+
+document.getElementById("adVideoSeg").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  for (const x of e.currentTarget.querySelectorAll("button")) x.classList.toggle("on", x === b);
+  setVideo(b.dataset.v);
+});
+
+document.getElementById("adWire").addEventListener("change", (e) => {
+  material.wireframe = e.target.checked;
+  material.needsUpdate = true;
+});
+
+/* ---- 调色盘 ---- */
+
+let palette = null;
+
+function setupPalette() {
+  palette = PAL.mount({
+    hex: "#6d8b98",
+    key: "adult.gl.main",
+    wrapEl: glWrap,
+    material,
+    fillLight: fill,
+    lineMaterial: null,          // 第二部分没有底面轮廓线
+    factory: {
+      emissive: "#0b1a21",
+      fill: "#2fd4c4",
+      glow: "rgba(47, 212, 196, .07)"
+    },
+    inputs: [
+      document.getElementById("adPalR"),
+      document.getElementById("adPalG"),
+      document.getElementById("adPalB")
+    ],
+    dot: document.getElementById("adPalDot"),
+    out: document.getElementById("adPalHex"),
+    rst: document.getElementById("adPalRst")
+  });
+}
+
+document.getElementById("adChartSeg").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  for (const x of e.currentTarget.querySelectorAll("button")) x.classList.toggle("on", x === b);
+  chartMode = b.dataset.m;
+  fillNote();
+});
+
+/* ---- 启动 ---- */
+
+function boot() {
+  buildForTag(curTag);
+  setVideo("cycle");
+  fillFacts();
+  fillNote();
+  setupPalette();
+}
+
+window.__parts.adult = {
+  show() {
+    if (active) return;
+    active = true;
+    last = performance.now();
+    requestAnimationFrame(() => { relayout(); requestAnimationFrame(tick); });
+    if (vid.readyState >= 2) vid.play().catch(() => {});
+  },
+  hide() {
+    active = false;
+    vid.pause();
+  },
+  resize() { relayout(); },
+  toggleVideo() {
+    if (vid.paused) vid.play().catch(() => {}); else vid.pause();
+  },
+  boot
+};
+
+})();
+
+/* ==================================================================
+   选项卡切换
+   ================================================================== */
+
+(function () {
+
+const panels = {
+  ipsc: document.getElementById("part-ipsc"),
+  adult: document.getElementById("part-adult")
+};
+const foots = {
+  ipsc: document.getElementById("foot-ipsc"),
+  adult: document.getElementById("foot-adult")
+};
+const stats = {
+  ipsc: document.getElementById("statsIp"),
+  adult: document.getElementById("statsAd")
+};
+
+let current = null;
+
+function select(p) {
+  if (p === current) return;
+  const prev = current;
+  current = p;
+
+  for (const k in panels) {
+    const on = k === p;
+    panels[k].hidden = !on;
+    foots[k].hidden = !on;
+    stats[k].hidden = !on;
+  }
+  for (const b of document.querySelectorAll("#tabs button")) {
+    b.classList.toggle("on", b.dataset.p === p);
+  }
+
+  window.__parts[prev] && window.__parts[prev].hide();
+  window.__parts[p].show();
+  try {
+    history.replaceState(null, "", p === "adult" ? "#adult" : location.pathname);
+  } catch (err) { /* file:// 下个别浏览器不给改，忽略 */ }
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+document.getElementById("tabs").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  select(b.dataset.p);
+});
+
+window.addEventListener("resize", () => {
+  window.__parts.ipsc.resize();
+  window.__parts.adult.resize();
+});
+
+window.addEventListener("keydown", (e) => {
+  if (e.code === "Space" && !/^(INPUT|TEXTAREA|BUTTON)$/.test(e.target.tagName)) {
+    e.preventDefault();
+    window.__parts[current].toggleVideo();
+  }
+});
+
+function boot() {
+  window.__parts.ipsc.boot();
+  window.__parts.adult.boot();
+  current = "ipsc";
+  window.__parts.ipsc.show();
+  if (location.hash === "#adult") select("adult");
+}
+
+if (document.readyState === "complete") boot();
+else window.addEventListener("load", boot);
+
+})();
+</script>
+</body>
+</html>

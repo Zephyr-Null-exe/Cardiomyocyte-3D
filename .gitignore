@@ -1,0 +1,13 @@
+output/
+data/
+web/assets/
+web/vendor/
+web/videos/
+web/cell-textures.js
+*.avi
+*.mp4
+*.zip
+*.npz
+__pycache__/
+.venv/
+.env

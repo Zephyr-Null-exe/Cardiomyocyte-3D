@@ -1,0 +1,7 @@
+numpy
+scipy
+opencv-python
+matplotlib
+pyvista
+imageio
+imageio-ffmpeg
